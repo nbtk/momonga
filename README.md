@@ -46,8 +46,8 @@ with momonga.Momonga(rbid, pwd, dev) as mo:
 ### Arguments
 - rbid: BルートID
 - pwd: Bルートパスワード
-- dev: Wi-SUNモジュールのデバイスファイルへのパス
-- baudrate: シリアル通信のボーレート(デフォルト: 115200)
+- dev: Wi-SUNモジュールのデバイスファイルへのパス、または[pyserialのURL](https://pyserial.readthedocs.io/en/latest/url_handlers.html)（`socket://host:port`など）
+- baudrate: シリアル通信のボーレート（デフォルト: 115200。`socket://`では無視される）
 
 ### Return Value
 - mo: Momongaクラスのインスタンス
@@ -158,7 +158,7 @@ SKコマンドを始める前に、そのコマンドに使える時間を使い
 この例外は`TimeoutError`のサブクラスでもある。Python 3.11以降`asyncio.TimeoutError`は`TimeoutError`と同じクラスなので、`await`を`asyncio.wait_for()`で囲んで`asyncio.TimeoutError`を捕捉していると、自分が指定した待ち時間が尽きた場合と区別できない。区別が必要なら`MomongaTimeoutError`を先に捕捉すること。なお`MomongaXmitTimeout`と`MomongaSkCommandBusy`は`TimeoutError`を継承していないので、この問題は起きない。
 
 ## momonga.MomongaIOError
-シリアルデバイスそのものが失敗したときに送出される。デバイスファイルが存在しない、権限がない、USBドングルが抜けた、といった場合。pyserialの`SerialException`やOSの`FileNotFoundError`はこの例外に包まれるので、Momongaを使う側がpyserialをimportする必要はない。`__cause__`に元の例外が入っている。
+シリアルデバイスそのものが失敗したときに送出される。デバイスファイルが存在しない、権限がない、USBドングルが抜けた、URLの書式が誤っている、URLの接続先につながらない、といった場合。pyserialの`SerialException`やOSの`FileNotFoundError`はこの例外に包まれるので、Momongaを使う側がpyserialをimportする必要はない。`__cause__`に元の例外が入っている。
 
 この例外は`OSError`のサブクラスでもある。`reopen_delays`を指定していれば自動再接続の対象になる。
 
@@ -309,8 +309,8 @@ Momongaクラスのインスタンス化。
 ### Arguments
 - rbid: BルートID
 - pwd: Bルートパスワード
-- dev: デバイスファイルへのパス
-- baudrate: シリアル通信のボーレート
+- dev: Wi-SUNモジュールのデバイスファイルへのパス、または[pyserialのURL](https://pyserial.readthedocs.io/en/latest/url_handlers.html)（`socket://host:port`など）
+- baudrate: シリアル通信のボーレート（デフォルト: 115200。`socket://`では無視される）
 - reset_dev: `momonga.open()`を実行するときSKRESETコマンドを実行するかどうか
 - reopen_delays: `MomongaNeedToReopen` 発生時に再接続を試みるまでの待機秒数の列。`None` の場合は自動再接続しない。再接続が必要になるたびに列の先頭から使われる。最初の`momonga.open()`は対象外である。接続そのものの失敗（`MomongaConnectionFailure`とその4つのサブクラス）はここを通らず即座に送出されるので、無人運転では呼び出し側で待ってから再試行すること。待たずに繰り返すと電波を使うだけで状況は変わらない。
 - scan_retries: PANのスキャンを繰り返す回数。1以上。使い切ると`MomongaSkScanFailure`を送出する
