@@ -6,17 +6,16 @@ from .momonga_response import SkParsedEvent, SkParsedRxUdp
 
 
 class DeviceType(Enum):
-    """Which ROHM module is on the other end of the serial port.
+    """The SK command dialect selected by SKINFO.
 
-    The two that are supported do not speak the same SK dialect. BP35C2
-    puts a side field in EVENT and ERXUDP, takes an extra argument in
-    SKSCAN and SKSENDTO, and reports the link quality of each frame;
-    BP35A1 does none of those, which is why lqi and rssi stay None on it.
-    Holding that difference is what DeviceStrategy is for.
+    BP35C2 and other Dual Stack Edition modules (such as UDG-1-WSNE) report
+    a side of 0 or 1, put the side in EVENT and ERXUDP, and take it in
+    SKSCAN and SKSENDTO. Unlike BP35C2, UDG-1-WSNE leaves link quality out of
+    ERXUDP even with SKSREG SA2 1, so lqi and rssi stay None on it as they
+    do on BP35A1. Holding that difference is what DeviceStrategy is for.
 
-    SKINFO tells the two apart: where BP35C2 answers with a side of 0 or 1,
-    BP35A1 answers 0xFFFE, having no side to report. BP35C0 and BP35C1 are
-    names here with no strategy behind them.
+    SKINFO tells BP35A1 apart: it answers 0xFFFE, having no side to report.
+    BP35C0 and BP35C1 are names here with no strategy behind them.
     """
     BP35A1 = 1  # inside RL7023 Stick-D/IPS, discontinued
     BP35C0 = 2  # Wi-SUN/HAN, no strategy
@@ -72,16 +71,27 @@ class BP35C2Strategy(DeviceStrategy):
         return SkParsedEvent(num=int(parts[1], 16), src_addr=parts[2], side=side, param=param)
 
     def parse_erxudp(self, parts: list[str]) -> SkParsedRxUdp | None:
-        if len(parts) < 11:
+        # ERXUDP sender dest rport lport lla [lqi] secured side datalen data
+        # Verified on hardware: UDG-1-WSNE omits lqi
+        if len(parts) < 10:
             return None
-        lqi = int(parts[6], 16)
+        if len(parts) == 10:
+            lqi = None
+            sec, side, length, data = parts[6:]
+            # A line with lqi cut off before data also has ten fields, with SIDE
+            # where a ten-field line puts the four-digit hex byte count.
+            if len(length) != 4 or len(data) != 2 * int(length, 16):
+                return None
+        else:
+            lqi = int(parts[6], 16)
+            sec, side, _, data = parts[7:11]
         return SkParsedRxUdp(
             src_addr=parts[1], dst_addr=parts[2],
             src_port=int(parts[3], 16), dst_port=int(parts[4], 16),
             src_mac=bytes.fromhex(parts[5]),
-            lqi=lqi, rssi=0.275 * lqi - 104.27,
-            sec=int(parts[7], 16), side=int(parts[8], 16),
-            data=bytes.fromhex(parts[10]),
+            lqi=lqi, rssi=None if lqi is None else 0.275 * lqi - 104.27,
+            sec=int(sec, 16), side=int(side, 16),
+            data=bytes.fromhex(data),
         )
 
     def skscan_command(self, duration: int) -> list[str]:

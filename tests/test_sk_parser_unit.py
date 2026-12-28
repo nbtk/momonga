@@ -117,6 +117,47 @@ class TestParseSkLineErxudp(TimeBoxedTestCase):
         # 10 parts only (needs 11)
         self.assertIsNone(parse_sk_line('ERXUDP x x x x x x x x x x', C2))
 
+    def test_erxudp_without_lqi_fields(self):
+        payload = '1081000102880105FF017201E10101'
+        data_len = '%04X' % (len(payload) // 2)
+        line = ('ERXUDP FE80:0000:0000:0000:0200:00FF:FE00:0002 '
+                'FE80:0000:0000:0000:0200:00FF:FE00:0001 0E1A 0E1A '
+                '020000FFFE000002 1 0 %s %s' % (data_len, payload))
+        result = parse_sk_line(line, C2)
+        self.assertIsInstance(result, SkParsedRxUdp)
+        self.assertEqual(result.src_addr, 'FE80:0000:0000:0000:0200:00FF:FE00:0002')
+        self.assertEqual(result.src_mac, bytes.fromhex('020000FFFE000002'))
+        self.assertIsNone(result.lqi)
+        self.assertIsNone(result.rssi)
+        self.assertEqual(result.sec, 1)
+        self.assertEqual(result.side, 0)
+        self.assertEqual(result.data, bytes.fromhex(payload))
+
+    def test_erxudp_without_lqi_cut_anywhere_returns_none(self):
+        line = ('ERXUDP FE80::2 FE80::1 0E1A 0E1A '
+                '020000FFFE000002 1 0 000F 1081000102880105FF017201E10101')
+        for end in range(len(line)):
+            with self.subTest(line=line[:end]):
+                self.assertIsNone(parse_sk_line(line[:end], C2))
+
+    def test_bp35c2_line_cut_before_data_is_not_read_as_one_without_lqi(self):
+        for template in (
+            _c2_erxudp('1081'),
+            'ERXUDP FE80::1 FE80::2 0E1A 0E1A AABBCCDDEEFF 50 1 1 0002 1081',
+            'ERXUDP FE80::1 FE80::2 0E1A 0E1A AABBCCDDEEFF 50 00 01 0002 1081',
+        ):
+            for end in range(template.index(' 1081') + 1):
+                with self.subTest(line=template[:end]):
+                    self.assertIsNone(parse_sk_line(template[:end], C2))
+
+    def test_erxudp_without_lqi_invalid_hex_returns_none(self):
+        line = 'ERXUDP FE80::2 FE80::1 0E1A 0E1A 020000FFFE000002 1 0 0002 1081'
+        for what, good, bad in (('port', ' 0E1A ', ' ZZZZ '),
+                                ('mac', '020000FFFE000002', 'ZZZZZZZZZZZZZZZZ'),
+                                ('data', '1081', 'ZZZZ')):
+            with self.subTest(what=what):
+                self.assertIsNone(parse_sk_line(line.replace(good, bad), C2))
+
     def test_bp35a1_too_few_parts_returns_none(self):
         # 8 parts only (needs 9)
         self.assertIsNone(parse_sk_line('ERXUDP x x x x x x x x', A1))

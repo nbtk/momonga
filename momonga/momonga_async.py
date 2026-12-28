@@ -165,7 +165,8 @@ class AsyncMomonga:
         """Link quality of the last frame from the meter, 0 to 255.
 
         None until a frame has arrived, and None again after the session is
-        rebuilt. BP35A1 modules never report it, so it stays None there.
+        rebuilt. BP35A1 and UDG-1-WSNE do not report it, so it stays None
+        there.
         """
         return self._sync.lqi
 

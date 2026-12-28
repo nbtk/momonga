@@ -133,6 +133,67 @@ class TestBP35C2ParseErxudp(TimeBoxedTestCase):
             C2.parse_erxudp(parts)
 
 
+class TestBP35C2ParseErxudpWithoutLqi(TimeBoxedTestCase):
+
+    _NO_LQI_PARTS = ('ERXUDP', 'FE80::1', 'FE80::2', '0E1A', '0E1A',
+                     'AABBCCDDEEFF', '1', '0', '0002', '1081')
+
+    def test_all_fields(self):
+        result = C2.parse_erxudp(list(self._NO_LQI_PARTS))
+        self.assertIsInstance(result, SkParsedRxUdp)
+        self.assertEqual(result.src_addr, 'FE80::1')
+        self.assertEqual(result.dst_addr, 'FE80::2')
+        self.assertEqual(result.src_port, 0x0E1A)
+        self.assertEqual(result.dst_port, 0x0E1A)
+        self.assertEqual(result.src_mac, bytes.fromhex('AABBCCDDEEFF'))
+        self.assertIsNone(result.lqi)
+        self.assertIsNone(result.rssi)
+        self.assertEqual(result.sec, 1)
+        self.assertEqual(result.side, 0)
+        self.assertEqual(result.data, bytes.fromhex('1081'))
+
+    def test_nonzero_side(self):
+        parts = list(self._NO_LQI_PARTS)
+        parts[6] = '0'
+        parts[7] = '1'
+        result = C2.parse_erxudp(parts)
+        self.assertIsInstance(result, SkParsedRxUdp)
+        self.assertEqual(result.sec, 0)
+        self.assertEqual(result.side, 1)
+
+    def test_too_few_parts_returns_none(self):
+        self.assertIsNone(C2.parse_erxudp(list(self._NO_LQI_PARTS[:9])))
+
+    def test_truncated_bp35c2_lines_are_rejected(self):
+        for parts in (
+            _C2_PARTS[:-1],
+            ['ERXUDP', 'FE80::1', 'FE80::2', '0E1A', '0E1A',
+             'AABBCCDDEEFF', '50', '1', '1', '00'],
+            ['ERXUDP', 'FE80::1', 'FE80::2', '0E1A', '0E1A',
+             'AABBCCDDEEFF', '50', '00', '01', '0002'],
+        ):
+            with self.subTest(parts=parts):
+                self.assertIsNone(C2.parse_erxudp(parts))
+
+    def test_length_field_must_have_four_digits(self):
+        parts = list(self._NO_LQI_PARTS)
+        parts[8] = '02'
+        self.assertIsNone(C2.parse_erxudp(parts))
+
+    def test_data_that_is_not_the_declared_length_returns_none(self):
+        for data in ('10', '108', '108100'):
+            with self.subTest(data=data):
+                self.assertIsNone(C2.parse_erxudp(list(self._NO_LQI_PARTS[:9]) + [data]))
+
+    def test_an_invalid_field_raises(self):
+        for index, value in ((3, 'ZZZZ'), (4, 'ZZZZ'), (5, 'ZZZZZZZZZZZZ'),
+                             (6, 'Z'), (7, 'Z'), (8, 'ZZZZ'), (9, 'ZZZZ')):
+            parts = list(self._NO_LQI_PARTS)
+            parts[index] = value
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                C2.parse_erxudp(parts)
+
+
 class TestBP35A1ParseErxudp(TimeBoxedTestCase):
 
     def test_all_fields(self):
