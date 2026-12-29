@@ -319,6 +319,10 @@ class MomongaSessionManager:
                         except Exception as e:
                             logger.error('on_meter_frame raised an exception. %s: %s', type(e).__name__, e)
 
+                elif raw.startswith('ERXUDP'):
+                    logger.warning('Received an ERXUDP line that could not be read (%d fields). Discarding.',
+                                   len(raw.split()))
+
         except Exception as e:
             logger.error('An exception was raised from the receiver thread. %s: %s', type(e).__name__, e)
             self.receiver_exception = e

@@ -509,6 +509,23 @@ class TestReceiverRouting(TimeBoxedTestCase):
         self.assertTrue(sm.notif_q.empty())
         self.assertTrue(sm.recv_q.empty())
 
+    def test_an_erxudp_line_cut_short_is_reported(self):
+        # the parser refuses it, so nothing further up can say a frame was lost
+        sm = self._make_session_manager()
+        with self.assertLogs('momonga.momonga_session_manager', level='WARNING') as captured:
+            self._route(sm, self._erxudp('028801', 0x73)[:-2])
+        self.assertEqual(len(captured.records), 1)
+        self.assertIn('(11 fields)', captured.output[0])
+        self.assertTrue(sm.notif_q.empty())
+        self.assertIsNone(sm.receiver_exception)
+
+    def test_lines_that_are_not_lost_frames_are_not_reported(self):
+        for line in ('OK', 'EVENT 21', self._erxudp('028801', 0x73), self._erxudp('0EF001', 0x73)):
+            with self.subTest(line=line):
+                sm = self._make_session_manager()
+                with self.assertNoLogs('momonga.momonga_session_manager', level='WARNING'):
+                    self._route(sm, line)
+
     def test_on_meter_frame_exception_does_not_kill_receiver(self):
         sm = self._make_session_manager()
 
