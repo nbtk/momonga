@@ -57,8 +57,8 @@ class _CommandsCancelled:
 
 _COMMANDS_CANCELLED = _CommandsCancelled()
 
-# BP35A1 returns this value for the SKINFO side field (not a real side index)
-_BP35A1_SIDE_SENTINEL = 0xFFFE
+# SKINFO ends with the side on BP35C2 and with ADDR16 on BP35A1, always this value
+_BP35A1_ADDR16 = 0xFFFE
 
 _SK_COMMAND_LIMIT = 300
 
@@ -625,7 +625,7 @@ class MomongaSkWrapper:
     def detect_device(self) -> None:
         logger.debug('Trying to detect the device...')
         dev_info = self.skinfo()
-        if dev_info.side == _BP35A1_SIDE_SENTINEL:
+        if dev_info.side == _BP35A1_ADDR16:
             logger.debug('Device type is BP35A1.')
             self.device_strategy = BP35A1Strategy()
         elif dev_info.side < 2:

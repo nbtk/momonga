@@ -17,20 +17,17 @@ class DeviceType(Enum):
     SA2 1 and UDG-1-WSNE leaves it out even then, so lqi and rssi stay None
     on that one as they do on BP35A1.
 
-    SKINFO tells BP35A1 apart: it answers 0xFFFE, having no side to report.
-    These are dialects and not models, so every module with a side comes out
-    as BP35C2. BP35C0 and BP35C1 are names here that nothing chooses.
+    SKINFO tells the two apart. Its last field is the side on BP35C2, 0 or 1,
+    and a short address on BP35A1, always 0xFFFE.
     """
-    BP35A1 = 1  # modules without a side; verified on RL7023 Stick-D/IPS only
-    BP35C0 = 2  # the module inside BP35C2 and RS-WSUHA-P, handled as BP35C2
-    BP35C1 = 3  # Wi-SUN/E-HAN, no strategy
-    BP35C2 = 4  # also spoken by RS-WSUHA-P, RL7023 Stick-D/DSS and UDG-1-WSNE
+    BP35A1 = 1
+    BP35C2 = 2
 
 
 class DeviceStrategy(Protocol):
     """What differs between SK command dialects and a line does not show.
 
-    A command has to be written right before anything comes back, and a line
+    A command has to be written correctly before anything comes back, and a line
     with a side reads as a wrong one to a parser that expects none. What a
     line does show, such as whether link quality is there, needs no strategy
     of its own: one parser can take both.
