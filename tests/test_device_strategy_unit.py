@@ -122,9 +122,26 @@ class TestBP35C2ParseErxudp(TimeBoxedTestCase):
 
     def test_invalid_data_raises(self):
         parts = list(_C2_PARTS)
-        parts[10] = 'ZZ'
+        parts[10] = 'ZZZZ'
         with self.assertRaises(ValueError):
             C2.parse_erxudp(parts)
+
+    def test_data_that_is_not_the_declared_length_returns_none(self):
+        for data in ('10', '108', '108100'):
+            with self.subTest(data=data):
+                self.assertIsNone(C2.parse_erxudp(_C2_PARTS[:10] + [data]))
+
+    def test_a_field_too_many_returns_none(self):
+        # before secured, so that the length still matches and only the count is wrong
+        self.assertIsNone(C2.parse_erxudp(_C2_PARTS[:7] + ['00'] + _C2_PARTS[7:]))
+
+    def test_length_field_must_have_four_digits(self):
+        self.assertIsNone(C2.parse_erxudp(_C2_PARTS[:9] + ['02', '1081']))
+
+    def test_a_link_quality_of_zero_is_not_a_missing_one(self):
+        result = C2.parse_erxudp(_C2_PARTS[:6] + ['00'] + _C2_PARTS[7:])
+        self.assertEqual(result.lqi, 0)
+        self.assertAlmostEqual(result.rssi, -104.27, places=5)
 
     def test_invalid_port_raises(self):
         parts = list(_C2_PARTS)

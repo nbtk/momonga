@@ -114,7 +114,7 @@ class TestParseSkLineErxudp(TimeBoxedTestCase):
         self.assertEqual(result.data, bytes.fromhex(payload))
 
     def test_bp35c2_too_few_parts_returns_none(self):
-        # 10 parts only (needs 11)
+        # eleven parts, but nothing readable in them
         self.assertIsNone(parse_sk_line('ERXUDP x x x x x x x x x x', C2))
 
     def test_erxudp_without_lqi_fields(self):
