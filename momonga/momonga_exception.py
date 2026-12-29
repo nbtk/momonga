@@ -30,11 +30,11 @@ class MomongaSkCommandUnsupported(MomongaSkCommandExecutionFailure):
 
 
 class MomongaSkCommandInvalidArgument(MomongaSkCommandExecutionFailure):
-    """An argument was outside what the command accepts (ER05)."""
+    """The command was given the wrong number of arguments (ER05)."""
 
 
 class MomongaSkCommandInvalidSyntax(MomongaSkCommandExecutionFailure):
-    """The command was not written the way the module expects (ER06)."""
+    """An argument was in the wrong form or out of range (ER06)."""
 
 
 class MomongaSkCommandSerialInputError(MomongaSkCommandExecutionFailure):
