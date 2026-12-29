@@ -427,7 +427,7 @@ PANAセッションを一度終了し、張り直す。`MomongaNeedToReopen`を�
 最後にスマートメーターから届いたパケットの受信品質。読み取り専用。
 
 - `momonga.lqi`: 受信品質を表す0-255の値（`int`）
-- `momonga.rssi`: 受信電力（`float`、dBm）。`0.275 × lqi - 104.27`で算出
+- `momonga.rssi`: 受信電力（`float`、dBm）。`0.275 × lqi - 104.27`で算出。この式はROHM社の資料によるもので、他社製のWi-SUNモジュールでは未検証
 
 `momonga.open()`を実行した直後や、まだ一度もパケットが届いていないあいだは両方とも`None`。BP35A1系のWi-SUNモジュールやUDG-1-WSNEはERXUDPに受信品質を含めないため、その場合も`None`のままになる。
 

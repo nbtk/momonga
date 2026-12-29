@@ -175,7 +175,8 @@ class AsyncMomonga:
         """Received power of the last frame from the meter, in dBm.
 
         Worked out from lqi as 0.275 x lqi - 104.27, so it is None whenever lqi
-        is.
+        is. The formula is ROHM's and has not been checked on modules of other
+        makers.
         """
         return self._sync.rssi
 

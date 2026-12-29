@@ -18,16 +18,23 @@ class DeviceType(Enum):
     on that one as they do on BP35A1.
 
     SKINFO tells BP35A1 apart: it answers 0xFFFE, having no side to report.
-    BP35C0 and BP35C1 are names here with no strategy behind them.
+    These are dialects and not models, so every module with a side comes out
+    as BP35C2. BP35C0 and BP35C1 are names here that nothing chooses.
     """
-    BP35A1 = 1  # inside RL7023 Stick-D/IPS, discontinued
-    BP35C0 = 2  # Wi-SUN/HAN, no strategy
+    BP35A1 = 1  # modules without a side; verified on RL7023 Stick-D/IPS only
+    BP35C0 = 2  # the module inside BP35C2 and RS-WSUHA-P, handled as BP35C2
     BP35C1 = 3  # Wi-SUN/E-HAN, no strategy
-    BP35C2 = 4  # inside RS-WSUHA-P and RL7023 Stick-D/DSS
+    BP35C2 = 4  # also spoken by RS-WSUHA-P, RL7023 Stick-D/DSS and UDG-1-WSNE
 
 
 class DeviceStrategy(Protocol):
-    """Encapsulates all behavior that differs between Wi-SUN module models."""
+    """What differs between SK command dialects and a line does not show.
+
+    A command has to be written right before anything comes back, and a line
+    with a side reads as a wrong one to a parser that expects none. What a
+    line does show, such as whether link quality is there, needs no strategy
+    of its own: one parser can take both.
+    """
     device_type: DeviceType
 
     def parse_event(self, parts: list[str]) -> SkParsedEvent | None: ...
