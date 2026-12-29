@@ -629,7 +629,7 @@ class MomongaSkWrapper:
             logger.debug('Device type is BP35A1.')
             self.device_strategy = BP35A1Strategy()
         elif dev_info.side < 2:
-            logger.debug('Device type is BP35C2-compatible.')
+            logger.debug('Device type is BP35C2.')
             self.device_strategy = BP35C2Strategy()
         else:
             logger.warning('Device type is UNKNOWN. Assuming BP35C2.')
