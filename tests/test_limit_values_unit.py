@@ -22,14 +22,13 @@ from momonga.momonga_async import (_DEFAULT_MAX_WORKERS, _NOTIFICATION_POLL,
 from momonga.momonga_session_manager import (_RECEIVER_JOIN_LIMIT,
                                              _REJOIN_LOCK_LIMIT, _SKTERM_LIMIT)
 from momonga.momonga_sk_wrapper import (_BUF_CLEAR_LIMIT, _PUBLISHER_JOIN_LIMIT,
-                                        _SK_COMMAND_LIMIT)
+                                        _PUBLISHER_READ_TIMEOUT, _SK_COMMAND_LIMIT)
 from tests._timebox import TimeBoxedTestCase
 
 # what the module is documented to take, from the estimates in skscan/skjoin
 LONGEST_SCAN = 69.1
 LONGEST_JOIN = 40
-# the per-read timeouts the loops below them use
-PUBLISHER_READ = 1      # _readline(timeout=1) in received_packet_publisher
+# the per-read timeout the loop below it uses
 CLEAR_BUF_READ = 2      # self._ser.timeout = 2 in _clear_buf
 
 
@@ -60,7 +59,7 @@ class TestALimitCoversTheWorkBeneathIt(TimeBoxedTestCase):
         self.assertGreater(_SK_COMMAND_LIMIT, max(LONGEST_SCAN, LONGEST_JOIN))
 
     def test_the_publisher_join_outlasts_one_read(self):
-        self.assertGreater(_PUBLISHER_JOIN_LIMIT, PUBLISHER_READ)
+        self.assertGreater(_PUBLISHER_JOIN_LIMIT, _PUBLISHER_READ_TIMEOUT)
 
     def test_clearing_the_buffer_outlasts_one_read(self):
         self.assertGreater(_BUF_CLEAR_LIMIT, CLEAR_BUF_READ)

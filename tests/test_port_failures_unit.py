@@ -76,7 +76,7 @@ class TestAPortThatDiesWhileInUse(TimeBoxedTestCase):
         skw = _wrapper(readline=FAULTS[0])
 
         with self.assertRaises(MomongaIOError):
-            skw._readline(timeout=1)
+            skw._readline()
 
     def test_writing_a_line(self):
         skw = _wrapper(write=FAULTS[0])
@@ -152,7 +152,7 @@ class TestWhereItSitsInTheHierarchy(TimeBoxedTestCase):
         skw = _wrapper(readline=MomongaIOError('already ours'))
 
         with self.assertRaises(MomongaIOError) as caught:
-            skw._readline(timeout=1)
+            skw._readline()
 
         self.assertIsNone(caught.exception.__cause__)
 

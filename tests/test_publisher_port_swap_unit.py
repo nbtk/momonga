@@ -30,7 +30,7 @@ class _Publisher(TimeBoxedTestCase):
     def _running(self):
         skw = MomongaSkWrapper('/dev/ttyUSB0', 115200)
         skw._ser = MagicMock()
-        skw._readline = lambda timeout=None: (time.sleep(0.01), '')[1]
+        skw._readline = lambda: (time.sleep(0.01), '')[1]
         thread = threading.Thread(target=skw.received_packet_publisher, daemon=True)
         thread.start()
         self.addCleanup(self._stop, skw, thread)

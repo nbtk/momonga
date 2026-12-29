@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from momonga.momonga_exception import MomongaTimeoutError
-from momonga.momonga_sk_wrapper import MomongaSkWrapper
+from momonga.momonga_sk_wrapper import _PUBLISHER_READ_TIMEOUT, MomongaSkWrapper
 from tests._timebox import TimeBoxedTestCase
 
 ROPT = '_exec_ropt'
@@ -49,46 +49,59 @@ class TestSerialPortTimeout(TimeBoxedTestCase):
         self.assertEqual(skw._ser.timeout, 300)
 
 
-class TestALineReadBorrowsTheTimeoutAndGivesItBack(TimeBoxedTestCase):
-    """_readline is the publisher's inner loop, called once a second forever.
-    It sets the port's timeout for its own read and puts back what was there,
-    because _clear_buf and every command read rely on the port's own figure.
-    Only _clear_buf was covered, so both halves of this could be dropped with
-    the suite green."""
+class _CountingPort:
+    """Remembers every timeout it is given."""
 
-    def _readline_with(self, port_timeout, asked_for):
-        skw = _make_skw()
-        skw._ser.timeout = port_timeout
+    def __init__(self):
+        self.assigned = []
+
+    @property
+    def timeout(self):
+        return self.assigned[-1] if self.assigned else 300
+
+    @timeout.setter
+    def timeout(self, value):
+        self.assigned.append(value)
+
+    closed = False
+
+    def readline(self):
+        return b'OK\r\n'
+
+    def close(self):
+        self.closed = True
+
+
+class TestThePublisherReadsUnderATimeoutSetOnce(TimeBoxedTestCase):
+    """Assigning the timeout is not free on every port. pyserial's rfc2217://
+    renegotiates the whole port setup with the far end each time, and doing it
+    twice a line cost 0.4 s a command. Nothing else reads the port once the
+    publisher runs, so there is nobody to give the old value back to."""
+
+    def test_open_sets_it_before_the_publisher_starts(self):
+        port = _CountingPort()
         seen = []
-        skw._ser.readline.side_effect = lambda: seen.append(skw._ser.timeout) or b'OK\r\n'
+        skw = MomongaSkWrapper('/dev/ttyUSB0')
 
-        line = skw._readline(timeout=asked_for)
+        with patch('momonga.momonga_sk_wrapper.serial.serial_for_url', return_value=port), \
+             patch.object(skw, ROPT, return_value=1), \
+             patch.object(skw, '_clear_buf'), \
+             patch.object(skw, 'received_packet_publisher',
+                          side_effect=lambda: seen.append(port.timeout)), \
+             patch.object(skw, 'detect_device'):
+            skw.open()
+            skw.close()
 
-        return skw, line, seen
+        self.assertEqual(seen, [_PUBLISHER_READ_TIMEOUT])
 
-    def test_the_read_happens_under_the_timeout_it_was_given(self):
-        _skw, _line, seen = self._readline_with(300, 1)
-
-        self.assertEqual(seen, [1])
-
-    def test_the_port_is_left_as_it_was_found(self):
-        skw, _line, _seen = self._readline_with(300, 1)
-
-        self.assertEqual(skw._ser.timeout, 300)
-
-    def test_it_is_put_back_even_when_nothing_arrives(self):
+    def test_reading_a_line_leaves_the_timeout_alone(self):
         skw = _make_skw()
-        skw._ser.timeout = 300
-        skw._ser.readline.return_value = b''
+        skw._ser = port = _CountingPort()
 
-        self.assertEqual(skw._readline(timeout=1), '')
-        self.assertEqual(skw._ser.timeout, 300)
+        for _ in range(3):
+            self.assertEqual(skw._readline(), 'OK')
 
-    def test_asking_for_no_timeout_still_leaves_the_port_alone(self):
-        skw, _line, seen = self._readline_with(300, None)
-
-        self.assertEqual(seen, [None])
-        self.assertEqual(skw._ser.timeout, 300)
+        self.assertEqual(port.assigned, [])
 
 
 class TestRawReadGuards(TimeBoxedTestCase):

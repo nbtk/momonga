@@ -65,6 +65,9 @@ _SK_COMMAND_LIMIT = 300
 # how often a caller that can be told to stop gets to look
 _STOP_CHECK_POLL = 0.5
 
+# how often the publisher looks up from the port to see if it should stop
+_PUBLISHER_READ_TIMEOUT = 1
+
 _PUBLISHER_JOIN_LIMIT = 5
 
 _BUF_CLEAR_LIMIT = 10
@@ -183,6 +186,10 @@ class MomongaSkWrapper:
             self._publisher_th_breaker = False  # set True when you want to stop the publisher.
             self.publisher_exception = None
             self._cancelled = False
+            # from here on only the publisher reads the port. Set once, not per
+            # read: rfc2217:// renegotiates the port on every assignment.
+            with _port('could not set the read timeout'):
+                self._port_or_raise.timeout = _PUBLISHER_READ_TIMEOUT
             self._publisher_th = threading.Thread(target=self.received_packet_publisher, daemon=True)
             self._publisher_th.start()
 
@@ -267,14 +274,9 @@ class MomongaSkWrapper:
                 break
         return
 
-    def _readline(self,
-                  timeout: int | None = None,
-                  ) -> str:
+    def _readline(self) -> str:
         with _port('could not read from %s' % self.dev):
-            org_timeout = self._port_or_raise.timeout
-            self._port_or_raise.timeout = timeout
             data_bytes = self._port_or_raise.readline()
-            self._port_or_raise.timeout = org_timeout
         if data_bytes != b'':
             logger.debug('<<< %s', _mask_secrets(str(data_bytes)))
         line = data_bytes.decode(errors='replace').split('\r\n')[0]
@@ -287,7 +289,7 @@ class MomongaSkWrapper:
             while True:
                 if self._publisher_th_breaker or self._ser is not my_ser:
                     break
-                line = self._readline(timeout=1)
+                line = self._readline()
                 if line == '':
                     continue
                 for q in list(self.subscribers.values()):

@@ -147,7 +147,7 @@ class TestAUrlThatCannotBeOpened(TimeBoxedTestCase):
         skw._ser.readline.side_effect = ValueError('unexpected caller value error')
 
         with self.assertRaises(ValueError) as caught:
-            skw._readline(timeout=1)
+            skw._readline()
 
         self.assertNotIsInstance(caught.exception, MomongaIOError)
 

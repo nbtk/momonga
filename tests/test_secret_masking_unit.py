@@ -59,7 +59,7 @@ class TestInboundLog(TimeBoxedTestCase):
         skw._ser.readline.return_value = ('SKSETPWD %X %s\r\n' % (len(PWD), PWD)).encode()
 
         with self.assertLogs('momonga.momonga_sk_wrapper', level=logging.DEBUG) as captured:
-            skw._readline(timeout=1)
+            skw._readline()
 
         log = '\n'.join(captured.output)
         self.assertNotIn(PWD, log)
