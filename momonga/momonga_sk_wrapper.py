@@ -80,7 +80,9 @@ _SECRET_COMMANDS = ('SKSETPWD', 'SKSETRBID')
 
 
 
-def _port(what: str) -> AbstractContextManager[None]:
+def _port(what: str,
+          failures: tuple[type[Exception], ...] = (OSError,),
+          ) -> AbstractContextManager[None]:
     """Turn a failure of the serial device itself into a MomongaError.
 
     pyserial raises SerialException, and the OS raises FileNotFoundError or
@@ -89,6 +91,9 @@ def _port(what: str) -> AbstractContextManager[None]:
     become MomongaIOError - which is an OSError too, so code already catching
     that keeps working, and the recovery loop in _request_with_recovery still
     sees it.
+
+    failures widens what counts as the device failing. Opening adds
+    ValueError, which pyserial raises for an unknown URL scheme.
     """
     class _Wrap:
         def __enter__(self) -> None:
@@ -100,7 +105,7 @@ def _port(what: str) -> AbstractContextManager[None]:
                      tb: TracebackType | None) -> Literal[False]:
             if exc is None or isinstance(exc, MomongaError):
                 return False
-            if isinstance(exc, OSError):
+            if isinstance(exc, failures):
                 raise MomongaIOError('%s: %s: %s'
                                      % (what, type(exc).__name__, exc)) from exc
             return False
@@ -124,7 +129,7 @@ class MomongaSkWrapper:
         self.baudrate = baudrate
 
         # the following value will be set a pyserial object.
-        self._ser: serial.Serial | None = None
+        self._ser: serial.SerialBase | None = None
         self._publisher_th_breaker = False
         self._publisher_th: threading.Thread | None = None
         self.publisher_exception: Exception | None = None
@@ -147,14 +152,14 @@ class MomongaSkWrapper:
         self.close()
 
     @property
-    def _port_or_raise(self) -> serial.Serial:
+    def _port_or_raise(self) -> serial.SerialBase:
         if self._ser is None:
             raise MomongaRuntimeError('The Wi-SUN module is not open.')
         return self._ser
 
     def open(self) -> Self:
-        with _port('could not open %s' % self.dev):
-            self._ser = serial.Serial(self.dev, self.baudrate, timeout=_SK_COMMAND_LIMIT)
+        with _port('could not open %s' % self.dev, (OSError, ValueError)):
+            self._ser = serial.serial_for_url(self.dev, self.baudrate, timeout=_SK_COMMAND_LIMIT)
 
         try:
             try:

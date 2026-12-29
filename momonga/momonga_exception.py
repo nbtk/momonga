@@ -105,9 +105,10 @@ class MomongaTimeoutError(MomongaConnectionFailure, TimeoutError):
 class MomongaIOError(MomongaConnectionFailure, OSError):
     """The serial device itself failed.
 
-    A missing device file, no permission, a dongle pulled out. pyserial's
-    SerialException and the OS's own errors are wrapped in this, so callers
-    need not import pyserial; the original is in __cause__.
+    A missing device file, no permission, a dongle pulled out, a URL that is
+    malformed or that nothing answers. pyserial's SerialException and the OS's
+    own errors are wrapped in this, so callers need not import pyserial; the
+    original is in __cause__.
 
     Also an OSError, and covered by reopen_delays.
     """
