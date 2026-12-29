@@ -9,7 +9,12 @@ from unittest.mock import MagicMock
 
 from momonga.momonga import Momonga
 from momonga.momonga_async import AsyncMomonga
+from momonga.momonga_exception import (MomongaNeedToReopen,
+                                       MomongaSkCommandInvalidArgument,
+                                       MomongaSkCommandInvalidSyntax,
+                                       MomongaSkCommandUnsupported)
 from momonga.momonga_response import SkParsedRxUdp
+from momonga.momonga_session_manager import MomongaSessionManager
 from tests._timebox import TimeBoxedTestCase
 
 INF_FRAME = b'\x10\x81\x00\x01\x02\x88\x01\x05\xff\x01\x73\x01\xe7\x04\x00\x00\x03\xe8'
@@ -58,6 +63,38 @@ class TestItFollowsTheLastFrame(TimeBoxedTestCase):
         mo._route_meter_frame(_frame(lqi=None, rssi=None, side=None))  # BP35A1
         self.assertIsNone(mo.lqi)
         self.assertIsNone(mo.rssi)
+
+
+class TestAModuleWithoutTheRegister(TimeBoxedTestCase):
+
+    def _open(self, refused, error):
+        sm = MomongaSessionManager('', '', '/dev/ttyUSB0')
+        self.addCleanup(sm.close)
+        sm.skw = MagicMock()
+        sm.skw.skscan.return_value = MagicMock(mac_addr=b'\x00' * 8, channel=0x21,
+                                               pan_id=b'\xdd\x5b')
+        sm.skw.skll64.return_value = MagicMock(ip6_addr='FE80::1')
+
+        def sksreg(reg, val):
+            if reg == refused:
+                raise error
+        sm.skw.sksreg.side_effect = sksreg
+        sm.open()
+        return sm
+
+    def test_a_refusal_of_sa2_does_not_stop_open(self):
+        for error in (MomongaSkCommandUnsupported('ER04'), MomongaSkCommandInvalidArgument('ER05'),
+                      MomongaSkCommandInvalidSyntax('ER06')):
+            with self.subTest(error=error):
+                self.assertTrue(self._open('SA2', error).session_established)
+
+    def test_a_refusal_of_another_register_still_does(self):
+        with self.assertRaises(MomongaSkCommandInvalidArgument):
+            self._open('S2', MomongaSkCommandInvalidArgument('ER05'))
+
+    def test_a_module_that_does_not_answer_still_does(self):
+        with self.assertRaises(MomongaNeedToReopen):
+            self._open('SA2', MomongaNeedToReopen('no answer'))
 
 
 class TestANewSessionStartsWithout(TimeBoxedTestCase):

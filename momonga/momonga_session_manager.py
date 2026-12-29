@@ -140,7 +140,12 @@ class MomongaSessionManager:
                 self.skw.skreset()
 
             # to show the rssi of the received packets.
-            self.skw.sksreg('SA2', '1')
+            try:
+                self.skw.sksreg('SA2', '1')
+            except MomongaSkCommandExecutionFailure as e:
+                # not in the register list of the BP35A1 command reference
+                logger.info('The module does not take SKSREG SA2, so link quality'
+                            ' may not be available. %s', e)
 
             # scanning a PAN from here.
             # to set a route b id.
