@@ -12,6 +12,7 @@ MomongaはBルートサービスを利用してスマートメーターと通信
 - ラトックシステム RS-WSUHA-P
 - テセラ・テクノロジー RL7023 Stick-D/DSS
 - テセラ・テクノロジー RL7023 Stick-D/IPS
+- NTT東日本 UDG-1-WSNE
 
 # Note
 - Momongaは`WOPT 01\r`コマンドを実行して、Wi-SUNモジュールがUDPパケットのペイロードをASCIIフォーマットで出力するように設定する。注意: WOPTコマンドは実行回数に制限があるので初回のみ実行し、その設定はWi-SUNモジュールに保存される。
@@ -428,7 +429,7 @@ PANAセッションを一度終了し、張り直す。`MomongaNeedToReopen`を�
 - `momonga.lqi`: 受信品質を表す0-255の値（`int`）
 - `momonga.rssi`: 受信電力（`float`、dBm）。`0.275 × lqi - 104.27`で算出
 
-`momonga.open()`を実行した直後や、まだ一度もパケットが届いていないあいだは両方とも`None`。BP35A1系のWi-SUNモジュールはERXUDPに受信品質を含めないため、その場合も`None`のままになる。
+`momonga.open()`を実行した直後や、まだ一度もパケットが届いていないあいだは両方とも`None`。BP35A1系のWi-SUNモジュールやUDG-1-WSNEはERXUDPに受信品質を含めないため、その場合も`None`のままになる。
 
 セッションを張り直すと`None`に戻る。
 
