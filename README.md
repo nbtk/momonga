@@ -52,6 +52,30 @@ with momonga.Momonga(rbid, pwd, dev) as mo:
 ### Return Value
 - mo: Momongaクラスのインスタンス
 
+# Using a Wi-SUN Module over the Network
+Wi-SUNモジュールを別の機器に接続し、ネットワーク越しに使うこともできる。その機器で[ser2net](https://github.com/cminyard/ser2net)などのシリアルブリッジを動かし、`dev`に`socket://host:port`を指定する。
+
+`/etc/ser2net.yaml`（環境によっては`/etc/ser2net/ser2net.yaml`）の例:
+```yaml
+connection: &wisun
+  accepter: tcp,127.0.0.1,7000
+  connector: serialdev,/dev/ttyUSB0,115200n81,local
+  options:
+    kickolduser: true
+```
+
+- `socket://`を使うときは、`accepter`に`telnet`を付けないこと。telnetでは`0xFF`が制御命令の合図になるため、送信データに含まれる`0xFF`とそれに続くデータが失われ、スマートメーターと通信できない。
+- `kickolduser`は、切れた接続がブリッジ側に残っていても再接続できるようにするために必要である。
+- `socket://`には暗号化も認証もなく、BルートIDとパスワードが平文で流れる。上の例ではブリッジが外部からの接続を受け付けないので、Momongaを動かす機器からSSHのポート転送を張って使う。
+
+```shell
+$ ssh -N -L 7000:127.0.0.1:7000 -o ServerAliveInterval=15 -o ExitOnForwardFailure=yes user@host
+```
+
+```python3
+dev = 'socket://127.0.0.1:7000'
+```
+
 # Logging
 Momongaには下記のロガーがある。
 
