@@ -225,9 +225,18 @@ class TestBP35A1ParseErxudp(TimeBoxedTestCase):
     def test_too_few_parts_returns_none(self):
         self.assertIsNone(A1.parse_erxudp(_A1_PARTS[:8]))
 
+    def test_a_field_too_many_returns_none(self):
+        # before secured, so that the length still matches and only the count is wrong
+        self.assertIsNone(A1.parse_erxudp(_A1_PARTS[:6] + ['00'] + _A1_PARTS[6:]))
+
+    def test_data_that_is_not_the_declared_length_returns_none(self):
+        for data in ('10', '108', '108100'):
+            with self.subTest(data=data):
+                self.assertIsNone(A1.parse_erxudp(_A1_PARTS[:8] + [data]))
+
     def test_invalid_data_raises(self):
         parts = list(_A1_PARTS)
-        parts[8] = 'ZZ'
+        parts[8] = 'ZZZZ'
         with self.assertRaises(ValueError):
             A1.parse_erxudp(parts)
 

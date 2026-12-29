@@ -117,14 +117,18 @@ class BP35A1Strategy(DeviceStrategy):
         return SkParsedEvent(num=int(parts[1], 16), src_addr=parts[2], side=None, param=param)
 
     def parse_erxudp(self, parts: list[str]) -> SkParsedRxUdp | None:
-        if len(parts) < 9:
+        # ERXUDP sender dest rport lport lla secured datalen data
+        if len(parts) != 9:
+            return None
+        _, src_addr, dst_addr, src_port, dst_port, src_mac, sec, length, data = parts
+        if len(data) != 2 * int(length, 16):
             return None
         return SkParsedRxUdp(
-            src_addr=parts[1], dst_addr=parts[2],
-            src_port=int(parts[3], 16), dst_port=int(parts[4], 16),
-            src_mac=bytes.fromhex(parts[5]),
-            sec=int(parts[6], 16), side=None,
-            data=bytes.fromhex(parts[8]),
+            src_addr=src_addr, dst_addr=dst_addr,
+            src_port=int(src_port, 16), dst_port=int(dst_port, 16),
+            src_mac=bytes.fromhex(src_mac),
+            sec=int(sec, 16), side=None,
+            data=bytes.fromhex(data),
         )
 
     def skscan_command(self, duration: int) -> list[str]:
