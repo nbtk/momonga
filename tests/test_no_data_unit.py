@@ -107,6 +107,26 @@ class TestTheInstantaneousReadingsHonourTheirOwnCodes(TimeBoxedTestCase):
         self.assertAlmostEqual(got['t phase current'], -3.3)
 
 
+class TestAReadingOutOfRangeIsNotAReading(TimeBoxedTestCase):
+    """ECHONET Lite part 2, table 6-1: a signed value above its range is sent as
+    0x7F.. and one below it as 0x80... The appendix switches these codes off for
+    the cumulative energies and not for these two."""
+
+    def test_power(self):
+        for code in (0x7FFFFFFF, 0x80000000):
+            with self.subTest(code=hex(code)):
+                self.assertIsNone(Parser.parse_instantaneous_power(code.to_bytes(4, 'big')))
+
+    def test_one_phase_of_current_does_not_take_the_other(self):
+        for code in (0x7FFF, 0x8000):
+            with self.subTest(code=hex(code)):
+                got = Parser.parse_instantaneous_current(
+                    code.to_bytes(2, 'big') + (100).to_bytes(2, 'big'))
+
+                self.assertIsNone(got['r phase current'])
+                self.assertAlmostEqual(got['t phase current'], 10.0)
+
+
 class TestARealReadingIsStillARealReading(TimeBoxedTestCase):
     """The codes sit just inside the range, so an off-by-one here would start
     discarding the largest readings the meter can report."""
@@ -130,6 +150,11 @@ class TestARealReadingIsStillARealReading(TimeBoxedTestCase):
     def test_the_most_negative_power_is_kept(self):
         self.assertEqual(Parser.parse_instantaneous_power(
             (-2147483647).to_bytes(4, 'big', signed=True)), -2147483647)
+
+    def test_the_most_negative_current_is_kept(self):
+        got = Parser.parse_instantaneous_current((-32767).to_bytes(2, 'big', signed=True) * 2)
+
+        self.assertAlmostEqual(got['r phase current'], -3276.7)
 
     def test_zero_is_a_reading_not_a_gap(self):
         self.assertEqual(Parser.parse_measured_cumulative_energy(

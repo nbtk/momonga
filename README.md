@@ -282,7 +282,7 @@ with momonga.Momonga(rbid, pwd, dev, reopen_delays=backoff,
 
 # No Data
 
-スマートメーターが値を持たないとき、ECHONETは数値のかわりに規定のコードを返す（積算電力量は0xFFFFFFFE、瞬時電力は0x7FFFFFFE、瞬時電流は相ごとに0x7FFE）。Momongaはこれらを`None`として返す。
+スマートメーターが値を持たないとき、ECHONETは数値のかわりに規定のコードを返す（積算電力量は0xFFFFFFFE、瞬時電力は0x7FFFFFFE、瞬時電流は相ごとに0x7FFE）。瞬時電力と瞬時電流には、値が範囲を超えたことを示すコードもある（瞬時電力は0x7FFFFFFFと0x80000000、瞬時電流は0x7FFFと0x8000）。Momongaはこれらを`None`として返す。
 
 したがって計測値を返す関数は`None`を返しうる。値ごとに`None`を判定してから使うこと。履歴系のように複数の値を含む結果では、値ごとに独立して`None`になる。
 
@@ -629,14 +629,14 @@ e.g.
 ### Arguments
 - Void
 ### Return Value
-- int | None: 瞬時電力測定値(W)。スマートメーターが値を持たないときはNone
+- int | None: 瞬時電力測定値(W)。スマートメーターが値を持たないとき、または値が範囲を超えたときはNone
 
 ## momonga.get_instantaneous_current()
 瞬時電流計測値を取得する。
 ### Arguments
 - Void
 ### Return Value
-- dict: R相瞬時電流(A)とT相瞬時電流(A)。相ごとに、値を持たないときはNone
+- dict: R相瞬時電流(A)とT相瞬時電流(A)。相ごとに、値を持たないとき、または値が範囲を超えたときはNone
 
 e.g.
 ```python3

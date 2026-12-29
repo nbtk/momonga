@@ -867,7 +867,7 @@ class Momonga:
     def get_instantaneous_power(self) -> int | None:
         """Power right now, in watts.
 
-        None when the meter has no value.
+        None when the meter has no value, or says it is out of range.
         """
         req = EchonetProperty(EchonetPropertyCode.instantaneous_power)
         res = self._request_to_get([req])[0]
@@ -878,7 +878,8 @@ class Momonga:
         """Current right now, in amperes, per phase.
 
         {'r phase current': A, 't phase current': A}. Each phase is decided on its
-        own, so one can be None while the other is a reading.
+        own, so one can be None while the other is a reading. None means what it
+        does for get_instantaneous_power().
         """
         req = EchonetProperty(EchonetPropertyCode.instantaneous_current)
         res = self._request_to_get([req])[0]

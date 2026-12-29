@@ -8,8 +8,9 @@ from .momonga_exception import (MomongaResponseNotExpected, MomongaRuntimeError,
                                 MomongaValueError)
 
 _CUMULATIVE_ENERGY_MISSING = 0xFFFFFFFE
-_INSTANTANEOUS_POWER_MISSING = 0x7FFFFFFE
-_INSTANTANEOUS_CURRENT_MISSING = 0x7FFE
+# not measured, overflow, underflow. The energies have no codes for the last two.
+_NOT_A_POWER = (0x7FFFFFFE, 0x7FFFFFFF, -0x80000000)
+_NOT_A_CURRENT = (0x7FFE, 0x7FFF, -0x8000)
 
 
 def _require_edt(edt: bytes | None, at_least: int, what: str) -> None:
@@ -298,7 +299,7 @@ class EchonetDataParser:
     def parse_instantaneous_power(cls, edt: bytes) -> int | None:
         _require_edt(edt, 4, 'an instantaneous power')
         power = int.from_bytes(edt, 'big', signed=True)
-        if power == _INSTANTANEOUS_POWER_MISSING:
+        if power in _NOT_A_POWER:
             return None
         return power
 
@@ -308,7 +309,7 @@ class EchonetDataParser:
         currents: list[float | None] = []
         for raw in (edt[0:2], edt[2:4]):
             current = int.from_bytes(raw, 'big', signed=True)
-            currents.append(None if current == _INSTANTANEOUS_CURRENT_MISSING
+            currents.append(None if current in _NOT_A_CURRENT
                             else current * 0.1)  # to Ampere
         return {'r phase current': currents[0], 't phase current': currents[1]}
 
