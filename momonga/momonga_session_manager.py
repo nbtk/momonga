@@ -115,6 +115,7 @@ class MomongaSessionManager:
         self._closing = False
         self._close_lock = threading.RLock()
         self._close_running = False  # only looked at with the lock held
+        self._closes = 0
         # tells an opening that it is not wanted any more, and goes on telling
         # it: _closing says only what this object was last asked to do
         self.should_stop: Callable[[], bool] | None = None
@@ -215,7 +216,7 @@ class MomongaSessionManager:
             cut_short = self._is_closing() and not isinstance(e, MomongaSkCommandCancelled)
             logger.error('Could not open a Momonga session. %s: %s', type(e).__name__, e)
             try:
-                self.close()
+                self._close()
             except Exception as err:
                 logger.warning('Failed to close the session that could not be opened. %s: %s',
                                type(err).__name__, err)
@@ -233,15 +234,27 @@ class MomongaSessionManager:
             raise MomongaSkCommandCancelled('The session was closed while it was being opened.')
 
     def close(self) -> None:
+        self._close(self._closes)
+
+    def _close(self, closes: int | None = None) -> None:
+        """Close, or leave it at that if somebody did since there had been closes.
+
+        What is open by the time this one's turn comes was opened after that. An
+        opening that clears up after itself has no such way out: it may have gone
+        on past the steps of the close() that ended it.
+        """
         logger.info('Closing the Momonga session...')
         with self._close_lock:
             if self._close_running:  # by a signal handler, on top of a close()
+                return
+            if closes is not None and self._closes != closes:
                 return
             self._close_running = True
             try:
                 self._close_locked()
             finally:
                 self._close_running = False
+                self._closes += 1
         logger.info('The Momonga session is closed.')
 
     def _close_locked(self) -> None:

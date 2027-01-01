@@ -102,8 +102,8 @@ class _ReplayableIterator:
             yield delay
 
 
-class _Life(threading.Event):
-    """What a Momonga is between one close() and the next. Set once it is over.
+class _Life:
+    """What a Momonga is between one close() and the next.
 
     Whatever opens the session, or waits for it, belongs to the life it began in
     and ends with that, however soon the next one starts. What is known of those
@@ -112,9 +112,14 @@ class _Life(threading.Event):
     """
 
     def __init__(self) -> None:
-        super().__init__()
+        # a plain flag, waited for with _changed: an Event is set under a lock that
+        # a signal handler would wait for, in the very thread that holds it
+        self.over = False
         self.rebuilders = 0     # threads rebuilding the session, or about to try again
         self.lost = False       # a rebuild failed, which is not the same as never open
+
+    def is_over(self) -> bool:
+        return self.over
 
 
 class Momonga:
@@ -430,7 +435,7 @@ class Momonga:
         self.rssi = None
         session_manager = self.session_manager
         session_manager.on_meter_frame = self._route_meter_frame
-        session_manager.should_stop = life.is_set
+        session_manager.should_stop = life.is_over
         session_manager.open()
         try:
             self._pause(self.internal_xmit_interval)
@@ -441,17 +446,19 @@ class Momonga:
                 self._local.opening = False
             # only now: a reading taken before the unit is known would be wrong
             with self._changed:
-                self._raise_if_closed()
                 self.is_open = True
+                # in this order, as the lock does not keep out a signal handler
+                self._raise_if_closed()
                 life.lost = False
                 self._changed.notify_all()
         except BaseException as err:  # an interrupt must not leave the session up either
+            self.is_open = False
             try:
                 session_manager.close()
             except Exception as e:
                 logger.warning('Failed to close the session that could not be opened. %s: %s',
                                type(e).__name__, e)
-            if life.is_set() and isinstance(err, MomongaNeedToReopen):
+            if life.over and isinstance(err, MomongaNeedToReopen):
                 self._raise_if_closed(err)  # whatever it was that close() cut short
             raise
         logger.info('Momonga is open.')
@@ -466,7 +473,7 @@ class Momonga:
             # all at once: a request that began in the new life and still found
             # the session open would bring it back
             life, self._life = self._life, _Life()
-            life.set()
+            life.over = True
             self.is_open = False
             self._changed.notify_all()
         self._end_session()
@@ -544,9 +551,13 @@ class Momonga:
         give_up_at = time.monotonic() + delay
         # in slices, as Ctrl-C does not get through to a longer wait on Windows
         while (left := give_up_at - time.monotonic()) > 1:
-            if life.wait(min(left, 1)):
+            if self._over_within(min(left, 1), life):
                 return True
-        return life.wait(max(0.0, left))
+        return self._over_within(max(0.0, left), life)
+
+    def _over_within(self, seconds: float, life: _Life) -> bool:
+        with self._changed:
+            return self._changed.wait_for(life.is_over, timeout=seconds)
 
     def _pause(self, seconds: int | float) -> None:
         if self._closed_during(seconds):
@@ -559,7 +570,7 @@ class Momonga:
         return getattr(self._local, 'opening', False)
 
     def _raise_if_closed(self, cause: Exception | None = None) -> None:
-        if self._local.life.is_set():
+        if self._local.life.over:
             raise MomongaSkCommandCancelled('Momonga was closed while the session'
                                             ' was being opened.') from cause
 
@@ -1331,7 +1342,8 @@ class Momonga:
                                                                dict[str, int | float | None]]]:
         """Half-hourly cumulative energy in both directions, up to six hours.
 
-        Reads back from timestamp, or from now when it is None.
+        Reads back from timestamp, or from now when it is None. A time without a
+        time zone is taken for Japan's, which is what the meter keeps.
         num_of_data_points is how many half-hourly data points to ask for,
         1 to 12. Each entry is {'timestamp': datetime, 'cumulative energy':
         {'normal direction': kWh, 'reverse direction': kWh}}, and either
@@ -1357,7 +1369,8 @@ class Momonga:
                                        ) -> None:
         """Choose which time request_to_get() reads history 2 from.
 
-        num_of_data_points is how many half-hourly data points, 1 to 12.
+        A time without a time zone is taken for Japan's. num_of_data_points is
+        how many half-hourly data points, 1 to 12.
         get_historical_cumulative_energy_2() sets what it is given and overwrites
         this.
         """
@@ -1383,7 +1396,8 @@ class Momonga:
                                            ) -> list[dict[str, datetime.datetime | None | dict[str, int | float | None]]]:
         """Minute-by-minute cumulative energy in both directions, up to ten minutes.
 
-        Reads back from timestamp, or from now when it is None.
+        Reads back from timestamp, or from now when it is None. A time without a
+        time zone is taken for Japan's, which is what the meter keeps.
         num_of_data_points is how many one-minute data points to ask for,
         1 to 10. Each entry is {'timestamp': datetime, 'cumulative energy':
         {'normal direction': kWh, 'reverse direction': kWh}}, and either
@@ -1409,7 +1423,8 @@ class Momonga:
                                        ) -> None:
         """Choose which time request_to_get() reads history 3 from.
 
-        num_of_data_points is how many one-minute data points, 1 to 10.
+        A time without a time zone is taken for Japan's. num_of_data_points is
+        how many one-minute data points, 1 to 10.
         get_historical_cumulative_energy_3() sets what it is given and overwrites
         this.
         """
@@ -1479,19 +1494,16 @@ class Momonga:
 
         An empty set sends nothing and returns an empty dict.
         """
-        if not properties:
+        codes = list(properties)
+        if not codes:
             return {}
-        for epc in properties:
+        for epc in codes:
             if epc not in PARSER_MAP:
                 raise MomongaRuntimeError('There is no parser for EPC %s.' % _in_hex(epc))
-        results = self._request_to_get([EchonetProperty(epc) for epc in properties])
+        results = self._request_to_get([EchonetProperty(epc) for epc in codes])
         parsed_results: dict[EchonetPropertyCode | int, Any] = {}
         for r in results:
-            try:
-                parser = PARSER_MAP[r.epc]
-            except KeyError:
-                raise MomongaRuntimeError('No parser found for EPC: %X' % r.epc) from None
-
+            parser = PARSER_MAP[r.epc]  # the answer has the codes that were asked for
             if parser in ENERGY_PARSERS:
                 parsed_results[r.epc] = self._parse_or_wrap(
                     r.epc, r.edt, parser, self.energy_unit, self.energy_coefficient)

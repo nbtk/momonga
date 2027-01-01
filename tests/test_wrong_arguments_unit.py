@@ -16,7 +16,8 @@ from momonga.momonga_async import AsyncMomonga
 from momonga.momonga_echonet_data import (EchonetDataBuilder, EchonetDataParser,
                                           EchonetPropertyWithData, now_in_japan)
 from momonga.momonga_echonet_enum import EchonetPropertyCode as EPC
-from momonga.momonga_exception import MomongaRuntimeError, MomongaValueError
+from momonga.momonga_exception import (MomongaResponseNotExpected, MomongaRuntimeError,
+                                       MomongaValueError)
 from momonga.momonga_session_manager import MomongaSessionManager
 from tests._timebox import TimeBoxedTestCase
 
@@ -81,9 +82,18 @@ class TestACodeWithoutAParser(TimeBoxedTestCase):
         mo = Momonga('', '', 'dev')
         mo._request_to_get = MagicMock()
         for code in (0xD5, 0x1FF, 'E7'):
-            with self.subTest(code=code), self.assertRaises(MomongaRuntimeError):
-                mo.request_to_get({EPC.instantaneous_power, code})
+            with self.subTest(code=code):
+                with self.assertRaises(MomongaRuntimeError) as caught:
+                    mo.request_to_get({EPC.instantaneous_power, code})
+                self.assertIn(code if isinstance(code, str) else '%X' % code, str(caught.exception))
         mo._request_to_get.assert_not_called()
+
+
+    def test_codes_that_can_be_gone_through_only_once(self):
+        mo = Momonga('', '', 'dev')
+        mo._request_to_get = lambda reqs: [EchonetPropertyWithData(r.epc, b'\x30') for r in reqs]
+        self.assertEqual(mo.request_to_get(epc for epc in [EPC.operation_status]),
+                         {EPC.operation_status: True})
 
 
 @unittest.skipUnless(hasattr(time, 'tzset'), 'needs tzset')
@@ -113,6 +123,25 @@ class TestTheMeterIsInJapan(TimeBoxedTestCase):
             there = datetime.datetime.now(JST).replace(tzinfo=None)
             self.assertLess(abs(now_in_japan() - there), datetime.timedelta(seconds=5))
             self.assertIsNone(now_in_japan().tzinfo)
+
+    def test_the_histories_are_asked_from_then(self):
+        for series in (2, 3):
+            for _ in self._everywhere():
+                mo, asked = Momonga('', '', 'dev'), []
+                setattr(mo, 'set_time_for_historical_data_%d' % series,
+                        lambda timestamp, _n, asked=asked: asked.append(timestamp))
+                mo._request_to_get = lambda reqs: [EchonetPropertyWithData(reqs[0].epc, None)]
+                with self.assertRaises(MomongaResponseNotExpected):
+                    getattr(mo, 'get_historical_cumulative_energy_%d' % series)()
+                there = datetime.datetime.now(JST).replace(tzinfo=None)
+                self.assertLess(abs(asked[0] - there), datetime.timedelta(seconds=5))
+
+    def test_the_ends_of_the_calendar(self):
+        utc = datetime.timezone.utc
+        for build in (EchonetDataBuilder.build_edata_to_set_time_for_historical_data_2,
+                      EchonetDataBuilder.build_edata_to_set_time_for_historical_data_3):
+            with self.assertRaises(MomongaValueError):
+                build(datetime.datetime(9999, 12, 31, 23, 0, tzinfo=utc), 1)
 
     def test_today_is_the_day_there(self):
         early = datetime.datetime(2027, 1, 1, 3, 10)

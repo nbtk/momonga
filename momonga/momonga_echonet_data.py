@@ -26,7 +26,10 @@ def now_in_japan() -> datetime.datetime:
 def _as_the_meter_has_it(timestamp: datetime.datetime) -> datetime.datetime:
     if timestamp.tzinfo is None:
         return timestamp
-    return timestamp.astimezone(_JAPAN).replace(tzinfo=None)
+    try:
+        return timestamp.astimezone(_JAPAN).replace(tzinfo=None)
+    except OverflowError as e:
+        raise MomongaValueError('The parameter "timestamp" is not a time in Japan: %s' % timestamp) from e
 
 
 def _require_edt(edt: bytes | None, at_least: int, what: str, exactly: bool = False) -> None:

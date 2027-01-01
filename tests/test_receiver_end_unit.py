@@ -190,6 +190,52 @@ class TestAnOpeningNotices(TimeBoxedTestCase):
 
 class TestClosingFromTwoThreads(TimeBoxedTestCase):
 
+    def _a_close_stuck_at_the_port(self, sm):
+        at_the_port, go_on = threading.Event(), threading.Event()
+        self.addCleanup(go_on.set)
+        sm.skw.close.side_effect = lambda: at_the_port.set() or go_on.wait(5)
+        th = threading.Thread(target=sm.close, daemon=True)
+        th.start()
+        self.assertTrue(at_the_port.wait(5))
+        return th, go_on
+
+    def test_one_that_had_to_wait_leaves_it_at_that(self):
+        # what is open when its turn comes was opened after it was called
+        sm = _make_sm()
+        first, go_on = self._a_close_stuck_at_the_port(sm)
+        second = threading.Thread(target=sm.close, daemon=True)
+        second.start()
+        time.sleep(0.1)
+        go_on.set()
+        first.join(5)
+        second.join(5)
+        self.assertEqual(sm.skw.close.call_count, 1)
+        sm.close()
+        self.assertEqual(sm.skw.close.call_count, 2)
+
+    def test_an_opening_clears_up_what_it_made_after_the_close_had_passed(self):
+        sm = _make_sm()
+        sm.skw.skll64.return_value = MagicMock(ip6_addr=ADDR)
+        receivers = []
+
+        def closed_meanwhile(*_args, **_kwargs):
+            _, go_on = self._a_close_stuck_at_the_port(sm)
+            threading.Timer(0.2, go_on.set).start()
+
+        sm.skw.skjoin.side_effect = closed_meanwhile
+        start = threading.Thread.start
+
+        def watched(th):
+            if th.name.endswith('(_receiver)'):
+                receivers.append(th)
+            start(th)
+
+        with patch.object(threading.Thread, 'start', watched), self.assertRaises(MomongaSkCommandCancelled):
+            sm.open()
+        self.assertEqual(len(receivers), 1)
+        receivers[0].join(5)
+        self.assertFalse(receivers[0].is_alive())
+
     def test_they_do_not_trip_over_each_other(self):
         for _ in range(20):
             sm = _make_sm()

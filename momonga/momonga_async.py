@@ -83,7 +83,8 @@ class AsyncMomonga:
 
         def call() -> _Result:
             # it belongs to the life it was asked for in, not to the one a worker
-            # comes free in: close() is to end what was still queued as well
+            # comes free in: whatever close() ended does not open the session again
+            # from the queue
             local.life = life
             try:
                 return fn(*args)
@@ -242,11 +243,17 @@ class AsyncMomonga:
     async def close(self) -> None:
         closing = self._run(self._sync.close, executor=self._close_executor)
         try:
-            await asyncio.shield(closing)
+            await asyncio.wait([closing])   # which leaves it alone if cancelled
         except asyncio.CancelledError:
-            # it goes on without us. Say that whatever it raises has been seen
-            closing.add_done_callback(lambda done: done.cancelled() or done.exception())
+            closing.add_done_callback(self._report_late_failure)
             raise
+        closing.result()
+
+    @staticmethod
+    def _report_late_failure(closing: asyncio.Future[None]) -> None:
+        if not closing.cancelled() and (e := closing.exception()) is not None:
+            logger.warning('Failed to close the session after the wait for it was'
+                           ' cancelled. %s: %s', type(e).__name__, e)
 
     async def reopen(self) -> None:
         await self._run(self._sync.reopen, executor=self._life_executor)

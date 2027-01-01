@@ -232,7 +232,7 @@ Wi-SUNモジュールがコマンドを受け付けなかったとき（`FAIL ER
 スマートメーターがリクエストを処理できないと応答したときに送出される。多くの場合、リクエストしたEPC (ECHONET Property Code) をサポートしていないことを意味するが、スマートメーターの一時的な異常、設定しようとした値が範囲外、一度に要求したEPCが多すぎる、といった原因の場合もある。複数のEPCを同時に要求したときは、ひとつでも処理できないEPCがあるとこの例外が送出される。スマートメーターがサポートしているEPCは`momonga.get_properties_to_set_values()`、`momonga.get_properties_to_get_values()`で取得できる。
 
 ## momonga.MomongaResponseNotExpected
-スマートメーターの応答が読めなかったときに送出される。値が規定より短い、日付や時刻として成り立たない、定義されていない積算電力量の単位が返った、履歴の収集日や収集日時が指定したものと違う、といった場合。フレームとして長さの合わない応答や、要求と対応しない応答は読み捨てて応答を待ち続けるので、この例外にはならない。Wi-SUNモジュールの応答が読めない場合は`MomongaSkResponseNotExpected`で、そちらは待って再試行する対象だが、こちらは違う。セッションが失われたわけではないので、次のリクエストは通ることが多い。ただし`momonga.open()`も積算電力量の単位と係数を読むため、この例外を送出することがある。そのときセッションは開いていないので、待ってから`momonga.open()`をやり直す。通知（`get_notification()`）ではこの例外は送出されず、読めなかったプロパティの値が生のバイト列のまま返り、警告がログに出る。
+スマートメーターの応答が読めなかったときに送出される。値の長さが規定と違う、日付や時刻として成り立たない、定義されていない積算電力量の単位が返った、履歴の収集日や収集日時が指定したものと違う、といった場合。フレームとして長さの合わない応答や、要求と対応しない応答は読み捨てて応答を待ち続けるので、この例外にはならない。Wi-SUNモジュールの応答が読めない場合は`MomongaSkResponseNotExpected`で、そちらは待って再試行する対象だが、こちらは違う。セッションが失われたわけではないので、次のリクエストは通ることが多い。ただし`momonga.open()`も積算電力量の単位と係数を読むため、この例外を送出することがある。そのときセッションは開いていないので、待ってから`momonga.open()`をやり直す。通知（`get_notification()`）ではこの例外は送出されず、読めなかったプロパティの値が生のバイト列のまま返り、警告がログに出る。
 
 ## Exception Handling Example
 ```python3
@@ -336,7 +336,7 @@ with momonga.Momonga(rbid, pwd, dev) as mo:
             continue  # timed out, or the session ended
         esv = notif['esv']
         for epc, value in notif['properties'].items():
-            print(f'ESV: {esv.name}, EPC: {epc}, value: {value}')
+            print(f'ESV: {esv.name}, EPC: {epc:02X}, value: {value}')
 ```
 
 ## Async Notification Example
@@ -366,7 +366,7 @@ Momongaクラスのインスタンス化。
 - dev: Wi-SUNモジュールのデバイスファイルへのパス、または[pyserialのURL](https://pyserial.readthedocs.io/en/latest/url_handlers.html)（`socket://host:port`など）
 - baudrate: シリアル通信のボーレート（デフォルト: 115200。`socket://`では無視される）
 - reset_dev: `momonga.open()`を実行するときSKRESETコマンドを実行するかどうか
-- reopen_delays: `MomongaNeedToReopen` 発生時に再接続を試みるまでの待機秒数の列。`None` の場合は自動再接続しない。再接続が必要になるたびに列の先頭から使われる。再接続に失敗したときは次の待機秒数に進み、使い切ると`MomongaNeedToReopen`を送出する。負の値は、その順番が来たときに`MomongaValueError`になる。働くのはリクエストのあいだだけで、`momonga.open()`と通知の読み取りは対象外。`momonga.open()`の失敗は再接続されずにそのまま送出されるので、無人運転では呼び出し側で再試行すること。`MomongaConnectionFailure`のときは待ってから再試行する。待たずに繰り返しても、電波を使うだけで状況は変わらない。`MomongaNeedToReopen`は、つながったあとスマートメーターが数分間応答しなかったという意味なので、すぐに張り直してもよい。
+- reopen_delays: `MomongaNeedToReopen` 発生時に再接続を試みるまでの待機秒数の列。`None` の場合は自動再接続しない。再接続が必要になるたびに列の先頭から使われる。再接続に失敗したときは次の待機秒数に進み、使い切ると`MomongaNeedToReopen`を送出する。負の値は、その順番が来たときに`MomongaValueError`になる。働くのはリクエストのあいだだけで、`momonga.open()`と通知の読み取りは対象外。`momonga.open()`の失敗は再接続されずにそのまま送出されるので、無人運転では呼び出し側で再試行すること。`MomongaConnectionFailure`のときは待ってから再試行する。待たずに繰り返しても、電波を使うだけで状況は変わらない。`MomongaNeedToReopen`は、多くの場合、つながったあとスマートメーターが数分間応答しなかったという意味なので、すぐに張り直してもよい。
 - scan_retries: PANのスキャンを繰り返す回数。1以上。使い切ると`MomongaSkScanFailure`を送出する
 - join_retries: PANAセッションの確立を試みる回数。1以上。1回あたり最大約40秒。使い切ると`MomongaSkJoinFailure`を送出する
 - sksendto_sec: パケット送信コマンド`SKSENDTO`の暗号化指定。1または2（デフォルト: 2）。PANAセッションがあるあいだは、どちらも暗号化して送信する。違いが出るのは、Wi-SUNモジュールがスマートメーターの暗号鍵を持っていないときで、`1`は送信せず、`2`は平文で送信する。平文での送信を確実に避けたいときに`1`を指定する。この説明はBP35A1のコマンドリファレンスによる。他のWi-SUNモジュールで`1`を使うときは、手元の機器で通信できることを確かめること
@@ -725,7 +725,7 @@ e.g.
 ## momonga.set_time_for_historical_data_2(timestamp: datetime.datetime, num_of_data_points: int = 12)
 積算履歴収集日時ならびに収集コマ数を設定する。`request_to_get()`で履歴2を取得するときに使う。`get_historical_cumulative_energy_2()`は引数の値で設定し直すので、この設定は上書きされる。
 ### Arguments
-- timestamp: 収集日時
+- timestamp: 収集日時。日本時間で指定する。タイムゾーン付きの`datetime`は日本時間に直して使う
 - num_of_data_points: 収集コマ数 1~12
 ### Return Value
 - None
@@ -761,7 +761,7 @@ e.g.
 ## momonga.set_time_for_historical_data_3(timestamp: datetime.datetime, num_of_data_points: int = 10)
 積算履歴収集日時ならびに収集コマ数を設定する。`request_to_get()`で履歴3を取得するときに使う。`get_historical_cumulative_energy_3()`は引数の値で設定し直すので、この設定は上書きされる。
 ### Arguments
-- timestamp: 収集日時
+- timestamp: 収集日時。日本時間で指定する。タイムゾーン付きの`datetime`は日本時間に直して使う
 - num_of_data_points: 収集コマ数 1~10
 ### Return Value
 - None
@@ -795,7 +795,7 @@ import datetime
 with momonga.Momonga(rbid, pwd, dev) as mo:
     mo.request_to_set(
         day_for_historical_data_1={'day': 1},
-        time_for_historical_data_2={'timestamp': datetime.datetime.now(),
+        time_for_historical_data_2={'timestamp': datetime.datetime.now(datetime.timezone.utc),
                                     'num_of_data_points': 12},
     )
 ```

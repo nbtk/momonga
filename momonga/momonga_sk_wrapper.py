@@ -178,6 +178,7 @@ class MomongaSkWrapper:
         self.subscribers: dict[str, queue.Queue[Any]] = {'cmd_exec_q': queue.Queue()}
         self.device_strategy: DeviceStrategy = BP35C2Strategy()
         self._cmd_lock = threading.Lock()
+        self._cmd_thread: int | None = None     # who holds it
         # two threads that close the same descriptor may close somebody else's
         self._port_lock = threading.RLock()
         self._cancelled = False
@@ -466,10 +467,15 @@ class MomongaSkWrapper:
             if lock_timeout <= 0:
                 raise MomongaSkCommandDeadlineExceeded(
                     'Ran out of time before running: %s' % masked)
+        if self._cmd_thread == threading.get_ident():
+            # a signal handler, which would wait for the command it interrupted
+            raise MomongaSkCommandBusy('This thread is still running another SK command: %s'
+                                       % masked)
         if not self._acquire_cmd_lock(lock_timeout, should_stop):
             raise MomongaSkCommandBusy('Another SK command is still running: %s'
                                        % masked)
         try:
+            self._cmd_thread = threading.get_ident()
             if deadline is not None:
                 left = deadline - time.monotonic()
                 if left <= 0:
@@ -479,6 +485,7 @@ class MomongaSkWrapper:
             return self._exec_command_locked(command, wait_until, timeout,
                                              payload, should_stop)
         finally:
+            self._cmd_thread = None
             self._cmd_lock.release()
 
     def _acquire_cmd_lock(self,
