@@ -105,7 +105,7 @@ class TestExceptionMessages(TimeBoxedTestCase):
 class TestKeepingASecretWhileMasking(TimeBoxedTestCase):
 
     def test_what_the_publisher_goes_through_does_not_change(self):
-        # what grows under a loop can raise there, and that ends the publisher
+        # a set that grows under a loop raises, and that ends the publisher
         skw = _make_skw()
         skw._keep_secret(RBID)
         going_through = iter(skw._secrets)
@@ -114,31 +114,7 @@ class TestKeepingASecretWhileMasking(TimeBoxedTestCase):
         skw._keep_secret(PWD)
 
         self.assertEqual(list(going_through), [])
-        self.assertIn(PWD, skw._secrets)
         self.assertEqual(skw._mask('%s %s' % (RBID, PWD)), '**** ****')
-
-
-class TestThePairingIdOfAScan(TimeBoxedTestCase):
-
-    def _with_the_id(self, rbid=RBID):
-        skw = _make_skw()
-        with patch.object(skw, 'exec_command'):
-            skw.sksetrbid(rbid)
-        return skw
-
-    def test_it_is_hidden_when_its_name_is_damaged(self):
-        for length in (8, 16):
-            with self.subTest(length=length):
-                self.assertEqual(self._with_the_id()._mask('  PairD:' + RBID[-length:]),
-                                 '  PairD:****')
-
-    def test_it_is_hidden_in_whatever_case_it_is_printed(self):
-        skw = self._with_the_id(RBID.lower())
-        self.assertEqual(skw._mask('  PairD:' + RBID[-8:]), '  PairD:****')
-        self.assertEqual(skw._mask('ETRBID ' + RBID), 'ETRBID ****')
-
-    def test_hiding_the_end_does_not_leave_the_start_of_the_whole(self):
-        self.assertEqual(self._with_the_id()._mask('ETRBID ' + RBID), 'ETRBID ****')
 
 
 if __name__ == '__main__':

@@ -185,7 +185,7 @@ class MomongaSkWrapper:
         self._cancelled = False
         self._partial_line = b''
         self._partial_since = 0.0
-        self._secrets: tuple[str, ...] = ()
+        self._secrets: set[str] = set()
         # the last datagram handed to the module, which is the one an EVENT 21 is
         # about: the module reports before it takes another command. Only where it
         # had to look for the address first can the report come after the next one
@@ -198,22 +198,17 @@ class MomongaSkWrapper:
 
         By the command they follow, and by value too: an echo that lost a byte
         does not name its command any more. The pairing id a scan prints is the
-        end of the Route-B ID, and can lose its name the same way.
+        end of the Route-B ID.
         """
         text = _PAIR_ID.sub(r'\1****', _mask_secrets(text))
         for secret in self._secrets:
-            # in any case: the module need not print an ID the way it was given
-            text = re.sub(re.escape(secret), '****', text, flags=re.IGNORECASE)
+            text = text.replace(secret, '****')
         return text
 
-    def _keep_secret(self, *values: str) -> None:
-        secrets = set(self._secrets)
-        for value in values:
-            if len(value) >= _SHORTEST_SECRET:
-                secrets |= {value, str(value.encode())[2:-1]}
-        # the longest first, or taking out the end of one would leave its start.
-        # Put there as a whole: the publisher may be going through the old ones
-        self._secrets = tuple(sorted(secrets, key=len, reverse=True))
+    def _keep_secret(self, value: str) -> None:
+        if len(value) >= _SHORTEST_SECRET:
+            # a new set each time: the publisher may be going through the old one
+            self._secrets = self._secrets | {value, str(value.encode())[2:-1]}
 
     @property
     def device_type(self) -> DeviceType:
@@ -691,7 +686,7 @@ class MomongaSkWrapper:
     def sksetrbid(self,
                   rbid: str,
                   ) -> None:
-        self._keep_secret(rbid, rbid[-16:], rbid[-8:])  # a pairing id is one of its ends
+        self._keep_secret(rbid)
         self.exec_command(['SKSETRBID', rbid])
 
     def sksetpwd(self,
