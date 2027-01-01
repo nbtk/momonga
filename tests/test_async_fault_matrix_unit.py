@@ -162,7 +162,7 @@ class TestALaneIsNotBlockedByAnother(TimeBoxedAsyncTestCase):
         for abandoned in LANES:
             with self.subTest(abandoned=abandoned):
                 rig = _Rig(self)
-                rig.amo._sync.close = lambda: None
+                rig.amo._sync._finish_closing = lambda _close: None
                 await rig.abandon(abandoned)
                 try:
                     await asyncio.wait_for(

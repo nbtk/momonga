@@ -267,7 +267,7 @@ class TestTheSharedPoolIsLeftAlone(TimeBoxedAsyncTestCase):
     async def test_leaving_the_context_manager_shuts_the_pool_down(self):
         amo, _sm = _make_amo()
         amo._sync.open = lambda: amo._sync
-        amo._sync.close = lambda: None
+        amo._sync._finish_closing = lambda _close: None
 
         async with amo:
             pass
@@ -278,10 +278,10 @@ class TestTheSharedPoolIsLeftAlone(TimeBoxedAsyncTestCase):
     async def test_the_pool_is_shut_down_even_if_close_raises(self):
         amo, _sm = _make_amo()
 
-        def failing_close():
+        def failing_close(_close):
             raise OSError('port gone')
 
-        amo._sync.close = failing_close
+        amo._sync._finish_closing = failing_close
         amo._sync.open = lambda: amo._sync
 
         with self.assertRaises(OSError):
@@ -294,7 +294,7 @@ class TestTheSharedPoolIsLeftAlone(TimeBoxedAsyncTestCase):
     async def test_a_reader_still_running_at_exit_is_told_momonga_closed(self):
         amo, sm = _make_amo()
         amo._sync.open = lambda: amo._sync
-        amo._sync.close = lambda: None
+        amo._sync._finish_closing = lambda _close: None
         seen = []
 
         async def consume():
@@ -359,7 +359,7 @@ class TestTheReaderHasItsOwnThread(TimeBoxedAsyncTestCase):
     async def test_close_leaves_the_pools_up_so_open_can_follow_it(self):
         amo, _sm = _make_amo()
         amo._sync.open = lambda: amo._sync
-        amo._sync.close = lambda: None
+        amo._sync._finish_closing = lambda _close: None
 
         await amo.open()
         await amo.close()
@@ -373,7 +373,7 @@ class TestTheReaderHasItsOwnThread(TimeBoxedAsyncTestCase):
     async def test_leaving_the_context_manager_shuts_both_pools_down(self):
         amo, _sm = _make_amo()
         amo._sync.open = lambda: amo._sync
-        amo._sync.close = lambda: None
+        amo._sync._finish_closing = lambda _close: None
 
         async with amo:
             pass
@@ -390,7 +390,7 @@ class TestShutdownIsNotBlockedByAbandonedRequests(TimeBoxedAsyncTestCase):
         amo, _sm = _make_amo()
         amo._sync.open = lambda: amo._sync
         closed = threading.Event()
-        amo._sync.close = lambda: closed.set()
+        amo._sync._finish_closing = lambda _close: closed.set()
         hold = threading.Event()
         amo._sync.get_instantaneous_power = lambda: hold.wait(30)
 
@@ -410,7 +410,7 @@ class TestShutdownIsNotBlockedByAbandonedRequests(TimeBoxedAsyncTestCase):
     async def test_close_runs_on_its_own_thread(self):
         amo, _sm = _make_amo()
         names = []
-        amo._sync.close = lambda: names.append(threading.current_thread().name)
+        amo._sync._finish_closing = lambda _close: names.append(threading.current_thread().name)
         await amo.close()
         amo._executor.shutdown(wait=False)
         amo._notif_executor.shutdown(wait=False)
@@ -428,7 +428,7 @@ class TestAnAbandonedCallCannotBlockTheNextOne(TimeBoxedAsyncTestCase):
         stuck = threading.Event()
         closed = threading.Event()
         amo._sync.open = lambda: stuck.wait(30)      # a module that never answers
-        amo._sync.close = lambda: closed.set()       # what would unstick it
+        amo._sync._finish_closing = lambda _close: closed.set()       # what would unstick it
 
         entering = asyncio.ensure_future(amo.__aenter__())
         await asyncio.sleep(0.2)

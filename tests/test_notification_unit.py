@@ -326,9 +326,9 @@ class TestAsyncMomonga(unittest.IsolatedAsyncioTestCase):
         self.mock_sync.open.assert_called_once()
 
     async def test_close_delegates_to_sync(self):
-        self.mock_sync.close.return_value = None
         await self.async_mo.close()
-        self.mock_sync.close.assert_called_once()
+        self.mock_sync._finish_closing.assert_called_once_with(
+            self.mock_sync._begin_closing.return_value)
 
     async def test_aenter_returns_self(self):
         self.mock_sync.open.return_value = None
@@ -336,9 +336,9 @@ class TestAsyncMomonga(unittest.IsolatedAsyncioTestCase):
         self.assertIs(result, self.async_mo)
 
     async def test_aexit_calls_close(self):
-        self.mock_sync.close.return_value = None
         await self.async_mo.__aexit__(None, None, None)
-        self.mock_sync.close.assert_called_once()
+        self.mock_sync._finish_closing.assert_called_once_with(
+            self.mock_sync._begin_closing.return_value)
 
     async def test_get_instantaneous_power(self):
         self.mock_sync.get_instantaneous_power.return_value = 500.0

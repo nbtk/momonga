@@ -1,10 +1,11 @@
 import asyncio
 import collections
+import contextlib
 import datetime
 import logging
 import time
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from collections.abc import AsyncGenerator, Callable, Iterable
 from types import TracebackType
 from typing import Any, Self, TypeVar
@@ -206,13 +207,14 @@ class AsyncMomonga:
         except asyncio.CancelledError:
             # __aexit__ is not called for a block that was never entered, and the
             # thread opening the session would go on to leave it open
-            await asyncio.shield(self._run(self._close_quietly, executor=self._close_executor))
+            rest = self._sync._begin_closing()  # pyright: ignore[reportPrivateUsage]
+            await asyncio.shield(self._run(self._close_quietly, rest, executor=self._close_executor))
             raise
         return self
 
-    def _close_quietly(self) -> None:
+    def _close_quietly(self, rest: Callable[[], None]) -> None:
         try:
-            self._sync.close()
+            self._sync._finish_closing(rest)    # pyright: ignore[reportPrivateUsage]
         except Exception as e:
             logger.warning('Failed to close the session whose opening was cancelled. %s: %s',
                            type(e).__name__, e)
@@ -241,16 +243,31 @@ class AsyncMomonga:
         return self
 
     async def close(self) -> None:
-        closing = self._run(self._sync.close, executor=self._close_executor)
+        # here and not in the worker: if that is late, somebody may have opened
+        # the next session by then
+        rest = self._sync._begin_closing()      # pyright: ignore[reportPrivateUsage]
+        finish = self._sync._finish_closing     # pyright: ignore[reportPrivateUsage]
+        loop, done = asyncio.get_running_loop(), asyncio.Event()
+
+        def wake_up(_: Future[None]) -> None:
+            with contextlib.suppress(RuntimeError):  # the loop did not wait for it
+                loop.call_soon_threadsafe(done.set)
+
         try:
-            await asyncio.wait([closing])   # which leaves it alone if cancelled
+            closing = self._close_executor.submit(finish, rest)
+        except RuntimeError as e:
+            raise MomongaRuntimeError('Momonga is not open.') from e
+        closing.add_done_callback(wake_up)
+        try:
+            await done.wait()
         except asyncio.CancelledError:
+            # it goes on without us, and maybe without the loop
             closing.add_done_callback(self._report_late_failure)
             raise
         closing.result()
 
     @staticmethod
-    def _report_late_failure(closing: asyncio.Future[None]) -> None:
+    def _report_late_failure(closing: Future[None]) -> None:
         if not closing.cancelled() and (e := closing.exception()) is not None:
             logger.warning('Failed to close the session after the wait for it was'
                            ' cancelled. %s: %s', type(e).__name__, e)

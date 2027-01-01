@@ -446,9 +446,13 @@ class Momonga:
                 self._local.opening = False
             # only now: a reading taken before the unit is known would be wrong
             with self._changed:
-                self.is_open = True
-                # in this order, as the lock does not keep out a signal handler
                 self._raise_if_closed()
+                self.is_open = True
+                # once more, as the lock does not keep out a signal handler. Nobody
+                # else is to see the session open if it is not
+                if life.over:
+                    self.is_open = False
+                    self._raise_if_closed()
                 life.lost = False
                 self._changed.notify_all()
         except BaseException as err:  # an interrupt must not leave the session up either
@@ -469,6 +473,10 @@ class Momonga:
         Safe to call on a session that is already closed. A request still
         waiting to rebuild the session gives up rather than bring it back.
         """
+        self._finish_closing(self._begin_closing())
+
+    def _begin_closing(self) -> Callable[[], None]:
+        """End everything that is going on, at once. What is left takes time."""
         with self._changed:
             # all at once: a request that began in the new life and still found
             # the session open would bring it back
@@ -476,12 +484,15 @@ class Momonga:
             life.over = True
             self.is_open = False
             self._changed.notify_all()
-        self._end_session()
+            return self.session_manager.close_later()
 
     def _end_session(self) -> None:
-        logger.info('Closing Momonga.')
         self.is_open = False
-        self.session_manager.close()
+        self._finish_closing(self.session_manager.close)
+
+    def _finish_closing(self, close: Callable[[], None]) -> None:
+        logger.info('Closing Momonga.')
+        close()
         logger.info('Momonga is closed.')
 
     def reopen(self) -> None:

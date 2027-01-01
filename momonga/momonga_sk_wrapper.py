@@ -81,6 +81,10 @@ _STOP_CHECK_POLL = 0.5
 # how often the publisher looks up from the port to see if it should stop
 _PUBLISHER_READ_TIMEOUT = 1
 
+# how long a command in a signal handler waits for the one that is running. If it
+# is another thread's, that may end; if it is the one it interrupted, it cannot
+_INTERRUPTED_COMMAND_LIMIT = 0.5
+
 _PUBLISHER_JOIN_LIMIT = 5
 
 _BUF_CLEAR_LIMIT = 10
@@ -175,10 +179,10 @@ class MomongaSkWrapper:
         self._publisher_th_breaker = False
         self._publisher_th: threading.Thread | None = None
         self.publisher_exception: Exception | None = None
-        self.subscribers: dict[str, queue.Queue[Any]] = {'cmd_exec_q': queue.Queue()}
+        self.subscribers: dict[str, queue.SimpleQueue[Any]] = {'cmd_exec_q': queue.SimpleQueue()}
         self.device_strategy: DeviceStrategy = BP35C2Strategy()
         self._cmd_lock = threading.Lock()
-        self._cmd_thread: int | None = None     # who holds it
+        self._here = threading.local()  # whether this thread is at a command
         # two threads that close the same descriptor may close somebody else's
         self._port_lock = threading.RLock()
         self._cancelled = False
@@ -281,7 +285,8 @@ class MomongaSkWrapper:
         try:
             if publisher_th is not None:
                 self._publisher_th_breaker = True
-                publisher_th.join(timeout=_PUBLISHER_JOIN_LIMIT)
+                if publisher_th.ident is not None:  # or it is only about to be started
+                    publisher_th.join(timeout=_PUBLISHER_JOIN_LIMIT)
                 if publisher_th.is_alive():
                     logger.warning('The received packet publisher is still running. It is stuck'
                                    ' reading the serial port and will stop when that read returns.')
@@ -467,15 +472,33 @@ class MomongaSkWrapper:
             if lock_timeout <= 0:
                 raise MomongaSkCommandDeadlineExceeded(
                     'Ran out of time before running: %s' % masked)
-        if self._cmd_thread == threading.get_ident():
-            # a signal handler, which would wait for the command it interrupted
-            raise MomongaSkCommandBusy('This thread is still running another SK command: %s'
-                                       % masked)
+        interrupting = getattr(self._here, 'commanding', False)
+        if interrupting:
+            # a signal handler, most likely waiting for the command it interrupted,
+            # and that will not go on before the handler returns
+            lock_timeout = (_INTERRUPTED_COMMAND_LIMIT if lock_timeout < 0
+                            else min(lock_timeout, _INTERRUPTED_COMMAND_LIMIT))
+        self._here.commanding = True
+        try:
+            return self._run_command(command, wait_until, timeout, payload,
+                                     lock_timeout, deadline, should_stop, masked)
+        finally:
+            self._here.commanding = interrupting
+
+    def _run_command(self,
+                     command: list[str],
+                     wait_until: str | list[str],
+                     timeout: int | float | None,
+                     payload: bytes | None,
+                     lock_timeout: int | float,
+                     deadline: float | None,
+                     should_stop: Callable[[], bool] | None,
+                     masked: str,
+                     ) -> list[str]:
         if not self._acquire_cmd_lock(lock_timeout, should_stop):
             raise MomongaSkCommandBusy('Another SK command is still running: %s'
                                        % masked)
         try:
-            self._cmd_thread = threading.get_ident()
             if deadline is not None:
                 left = deadline - time.monotonic()
                 if left <= 0:
@@ -485,7 +508,6 @@ class MomongaSkWrapper:
             return self._exec_command_locked(command, wait_until, timeout,
                                              payload, should_stop)
         finally:
-            self._cmd_thread = None
             self._cmd_lock.release()
 
     def _acquire_cmd_lock(self,
@@ -572,7 +594,7 @@ class MomongaSkWrapper:
         return res
 
     def _next_response_line(self,
-                            subscriber_q: queue.Queue[Any],
+                            subscriber_q: queue.SimpleQueue[Any],
                             remaining: int | float | None,
                             should_stop: Callable[[], bool] | None,
                             ) -> str | _PublisherStopped | _CommandsCancelled:

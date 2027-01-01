@@ -37,6 +37,9 @@ class _SessionManager:
     def open(self):
         pass
 
+    def close_later(self):
+        return self.close
+
     def close(self):
         self.closed = True
         if self.close_error is not None:

@@ -81,7 +81,7 @@ class TestReconnectingDoesNotPileUp(TimeBoxedTestCase):
             'session managers': sum(1 for o in objs
                                     if isinstance(o, MomongaSessionManager)),
             'wrappers': sum(1 for o in objs if isinstance(o, MomongaSkWrapper)),
-            'queues': sum(1 for o in objs if isinstance(o, queue.Queue)),
+            'queues': sum(1 for o in objs if isinstance(o, queue.SimpleQueue)),
         }
 
     def test_nothing_is_left_over_after_many_reconnections(self):

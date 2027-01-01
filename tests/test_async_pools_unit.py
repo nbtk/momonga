@@ -55,7 +55,7 @@ class TestClosingIsNotQueuedBehindRequests(_JammedGeneralPool):
     async def test_close_still_runs(self):
         await asyncio.wait_for(self.amo.close(), 5)
 
-        self.amo._sync.close.assert_called_once()
+        self.amo._sync._finish_closing.assert_called_once()
 
     async def test_reopen_still_runs(self):
         await asyncio.wait_for(self.amo.reopen(), 5)
@@ -70,7 +70,7 @@ class TestClosingIsNotQueuedBehindRequests(_JammedGeneralPool):
     async def test_leaving_the_context_manager_still_runs(self):
         await asyncio.wait_for(self.amo.__aexit__(None, None, None), 5)
 
-        self.amo._sync.close.assert_called_once()
+        self.amo._sync._finish_closing.assert_called_once()
 
 
 class TestReadingNotificationsIsNotQueuedBehindRequests(_JammedGeneralPool):
