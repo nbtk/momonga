@@ -44,10 +44,6 @@ _Parsed = TypeVar('_Parsed')
 logger = logging.getLogger(__name__)
 
 _INFC_RES_XMIT_LIMIT = 15
-# INFCs that may wait for their answer at once, and notifications kept for
-# somebody to read. A meter sends a few of either in an hour
-_INFC_LIMIT = 32
-_NOTIFICATION_LIMIT = 1000
 
 # who an INFC may be addressed to here: the controller, every controller, and
 # the node itself
@@ -102,9 +98,7 @@ class _Life:
     """
 
     def __init__(self) -> None:
-        # a plain flag, waited for with _changed: an Event is set under a lock that
-        # a signal handler would wait for, in the very thread that holds it
-        self.over = False
+        self.over = False       # waited for with _changed
         self.rebuilders = 0     # threads rebuilding the session, or about to try again
         self.lost = False       # a rebuild failed, which is not the same as never open
 
@@ -185,7 +179,6 @@ class Momonga:
             tuple[bytes, float, MomongaSessionManager]] = collections.deque()
         self._infc_lock = threading.Lock()
         self._infc_answering = False
-        self._dropping_notifications = False
         self._rbid: str = rbid
         self._pwd: str = pwd
         self._dev: str = dev
@@ -333,25 +326,9 @@ class Momonga:
         if seoj != SMART_METER_EOJ:
             return
         if esv in (EchonetServiceCode.inf, EchonetServiceCode.infc):
-            self._keep_notification(frame)
+            self.session_manager.notif_q.put(frame)
         else:
             self.session_manager.recv_q.put(frame)
-
-    def _keep_notification(self, frame: SkParsedRxUdp) -> None:
-        notif_q = self.session_manager.notif_q
-        if notif_q.qsize() < _NOTIFICATION_LIMIT:
-            self._dropping_notifications = False
-        else:
-            try:
-                notif_q.get_nowait()
-            except queue.Empty:
-                pass
-            # once will do: a program that only asks for readings never reads them
-            if not self._dropping_notifications:
-                logger.warning('Keeping only the latest %d notifications from now on.'
-                               ' Nobody is reading them.', _NOTIFICATION_LIMIT)
-            self._dropping_notifications = True
-        notif_q.put(frame)
 
     def _answer_infc(self, data: bytes) -> None:
         """Have an INFC answered by a thread that does nothing else.
@@ -361,9 +338,6 @@ class Momonga:
         never has more than one reply ahead of it.
         """
         with self._infc_lock:
-            if len(self._infc_pending) >= _INFC_LIMIT:
-                self._infc_pending.popleft()
-                logger.warning('Too many INFCs are waiting for an answer. Leaving the oldest without one.')
             self._infc_pending.append((data, time.monotonic() + _INFC_RES_XMIT_LIMIT,
                                        self.session_manager))
             if self._infc_answering:
@@ -436,11 +410,6 @@ class Momonga:
             with self._changed:
                 self._raise_if_closed()
                 self.is_open = True
-                # once more, as the lock does not keep out a signal handler. Nobody
-                # else is to see the session open if it is not
-                if life.over:
-                    self.is_open = False
-                    self._raise_if_closed()
                 life.lost = False
                 self._changed.notify_all()
         except BaseException as err:  # an interrupt must not leave the session up either

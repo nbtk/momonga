@@ -9,10 +9,8 @@ Run:
   python -m unittest tests/test_session_ownership_unit.py -v
 """
 import asyncio
-import contextlib
 import gc
 import itertools
-import queue
 import threading
 import time
 import unittest
@@ -22,7 +20,7 @@ import serial
 
 import momonga
 from momonga import AsyncMomonga, Momonga
-from momonga.momonga_exception import (MomongaError, MomongaNeedToReopen, MomongaRuntimeError,
+from momonga.momonga_exception import (MomongaNeedToReopen, MomongaRuntimeError,
                                        MomongaSkCommandCancelled,
                                        MomongaSkScanFailure, MomongaValueError)
 from momonga.momonga_sk_wrapper import MomongaSkWrapper
@@ -515,124 +513,7 @@ class TestWhatBeginsAfterAClose(_WithAModule, TimeBoxedTestCase):
         self.assertTrue(old.over)
 
 
-class TestACloseOnTopOfTheThreadItCloses(_WithAModule, TimeBoxedTestCase):
-    """A signal handler runs in the main thread, whatever that is doing."""
-
-    def test_over_a_close(self):
-        module = self._module()
-        mo = self._momonga(module)
-        mo.open()
-        skterm, calls = mo.session_manager.skw.skterm, []
-
-        def interrupted(*args, **kwargs):
-            calls.append(1)
-            mo.close()
-            return skterm(*args, **kwargs)
-
-        with patch.object(mo.session_manager.skw, 'skterm', interrupted):
-            th, out = _in_thread(mo.close)
-            th.join(5)
-        self.assertEqual((out, calls), ([None], [1]))
-        _until(lambda: module.connected == 0)
-
-    def test_over_a_reopen(self):
-        module = self._module()
-        mo = self._momonga(module, reopen_delays=[0.01] * 50)
-        mo.open()
-        module.meter_silent = True
-        build = mo._new_session_manager
-
-        def interrupted():
-            module.meter_silent = False
-            mo.close()
-            return build()
-
-        with patch.object(mo, '_new_session_manager', interrupted):
-            th, out = _in_thread(mo.get_instantaneous_power)
-            th.join(10)
-        self.assertIsInstance(out[0], MomongaSkCommandCancelled)
-        self.assertEqual(module.count('SKSCAN'), 1)
-        self.assertFalse(mo.is_open)
-        _until(lambda: module.connected == 0)
-
-
-class TestASignalAtTheWorstMoment(_WithAModule, TimeBoxedTestCase):
-
-    def test_as_the_session_is_declared_open(self):
-        class Interrupted(Momonga):
-            _is_open = False
-
-            @property
-            def is_open(self):
-                return self._is_open
-
-            @is_open.setter
-            def is_open(self, value):
-                if value:
-                    self.close()
-                self._is_open = value
-
-        module = self._module()
-        mo = self._momonga(module, Interrupted)
-        with self.assertRaises(MomongaSkCommandCancelled):
-            mo.open()
-        self.assertFalse(mo.is_open)
-        _until(lambda: module.connected == 0)
-
-    def test_before_and_after_the_module_is_told_to_send(self):
-        # the lock is taken, and nothing else says so
-        here = threading.current_thread()
-        for step in ('acquire', 'release'):
-            with self.subTest(step=step):
-                module = self._module()
-                mo = self._momonga(module)
-                mo.open()
-                skw, took = mo.session_manager.skw, []
-                lock = skw._cmd_lock
-
-                def interrupted(took=took, mo=mo):
-                    if threading.current_thread() is here and not took:
-                        took.append(time.monotonic())
-                        mo.close()
-                        took.append(time.monotonic())
-
-                class Watched:
-                    locked = staticmethod(lock.locked)
-
-                    def acquire(self, *args, lock=lock, step=step, interrupted=interrupted, **kwargs):
-                        got = lock.acquire(*args, **kwargs)
-                        if got and step == 'acquire':
-                            interrupted()
-                        return got
-
-                    def release(self, lock=lock, step=step, interrupted=interrupted):
-                        if step == 'release':
-                            interrupted()
-                        lock.release()
-
-                skw._cmd_lock = Watched()
-                with self.assertRaises(MomongaError):
-                    for _ in range(3):
-                        mo.get_instantaneous_power()
-                self.assertLess(took[1] - took[0], 5)
-                _until(lambda module=module: module.connected == 0)
-
-    def test_only_a_command_on_top_of_another_is_cut_short(self):
-        module = self._module()
-        mo = self._momonga(module)
-        mo.open()
-        skw = mo.session_manager.skw
-        skw.skinfo()
-        taken = threading.Event()
-
-        def busy():
-            with skw._cmd_lock:
-                taken.set()
-                time.sleep(1)
-
-        _in_thread(busy)
-        self.assertTrue(taken.wait(5))
-        skw.skinfo()
+class TestACloseAtTheWorstMoment(_WithAModule, TimeBoxedTestCase):
 
     def test_as_the_publisher_is_about_to_start(self):
         module = self._module()
@@ -693,49 +574,6 @@ class TestASignalAtTheWorstMoment(_WithAModule, TimeBoxedTestCase):
         with self.assertRaises(MomongaSkCommandCancelled):
             mo.open()
         self.assertNotIn(True, seen)
-
-    def test_in_the_middle_of_whatever_the_session_waits_for(self):
-        # whatever lock the interrupted thread has there, a close() on top of it
-        # must get past
-        module = self._module()
-        mo = self._momonga(module)
-        mo.open()
-        sm = mo.session_manager
-        self.assertIsInstance(sm.recv_q, queue.SimpleQueue)
-        self.assertIsInstance(sm.notif_q, queue.SimpleQueue)
-        self.assertIsInstance(sm._pkt_sbsc_q, queue.SimpleQueue)
-        self.assertIsInstance(sm.skw.subscribers['cmd_exec_q'], queue.SimpleQueue)
-        with patch('momonga.momonga_session_manager._RECEIVER_JOIN_LIMIT', 0.5), \
-             sm._gate_lock, sm._xmit_allowed._changed:
-            th, _ = _in_thread(sm._close_rate_gate)     # as the receiver does
-            time.sleep(0.05)
-            begun = time.monotonic()
-            mo.close()
-            self.assertLess(time.monotonic() - begun, 5)
-        th.join(5)
-        self.assertFalse(th.is_alive())
-        _until(lambda: module.connected == 0)
-
-    def test_while_the_module_is_told_to_send(self):
-        module = self._module()
-        mo = self._momonga(module)
-        mo.open()
-        skw, took = mo.session_manager.skw, []
-        write = skw._writeline
-
-        def interrupted(line, payload=None):
-            write(line, payload)
-            if line.startswith('SKSENDTO') and not took:
-                took.append(time.monotonic())
-                mo.close()
-                took.append(time.monotonic())
-
-        with patch.object(skw, '_writeline', interrupted):
-            # the answer may be quicker than the close()
-            with contextlib.suppress(MomongaNeedToReopen):
-                mo.get_instantaneous_power()
-        self.assertLess(took[1] - took[0], 5)       # SKTERM is given 30
-        _until(lambda: module.connected == 0)
 
     def test_the_end_is_seen_in_every_slice_of_a_long_wait(self):
         mo = Momonga('', '', '/dev/ttyUSB0')

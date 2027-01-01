@@ -53,13 +53,13 @@ def parse_sk_line(line: str, strategy: DeviceStrategy) -> SkParsedEvent | SkPars
     if parts[0] == 'EVENT':
         try:
             return strategy.parse_event(parts)
-        except (ValueError, IndexError, OverflowError):
+        except (ValueError, IndexError):
             return None
 
     if parts[0] == 'ERXUDP':
         try:
             return strategy.parse_erxudp(parts)
-        except (ValueError, IndexError, OverflowError):
+        except (ValueError, IndexError):
             return None
 
     return None

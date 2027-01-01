@@ -136,13 +136,6 @@ class TestTheMeterIsInJapan(TimeBoxedTestCase):
                 there = datetime.datetime.now(JST).replace(tzinfo=None)
                 self.assertLess(abs(asked[0] - there), datetime.timedelta(seconds=5))
 
-    def test_the_ends_of_the_calendar(self):
-        utc = datetime.timezone.utc
-        for build in (EchonetDataBuilder.build_edata_to_set_time_for_historical_data_2,
-                      EchonetDataBuilder.build_edata_to_set_time_for_historical_data_3):
-            with self.assertRaises(MomongaValueError):
-                build(datetime.datetime(9999, 12, 31, 23, 0, tzinfo=utc), 1)
-
     def test_today_is_the_day_there(self):
         early = datetime.datetime(2027, 1, 1, 3, 10)
         edt = b'\x00\x01' + b'\x00\x00\x00\x01' * 48

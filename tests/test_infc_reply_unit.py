@@ -12,9 +12,9 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
-from momonga.momonga import _INFC_LIMIT, Momonga
+from momonga.momonga import Momonga
 from momonga.momonga_device import BP35C2Strategy
 from momonga.momonga_echonet_enum import ECHONET_LITE_PORT
 from momonga.momonga_exception import MomongaNeedToReopen
@@ -128,7 +128,7 @@ class TestManyAtOnce(_AReceivingMomonga):
     def _answering_threads():
         return {th for th in threading.enumerate() if th.name == 'momonga-infc-res'}
 
-    def test_one_thread_answers_them_and_gives_up_the_oldest(self):
+    def test_one_thread_answers_them(self):
         held, sending = threading.Event(), threading.Event()
         self.addCleanup(held.set)
         answered = []
@@ -142,44 +142,23 @@ class TestManyAtOnce(_AReceivingMomonga):
         before = self._answering_threads()
         self.mo._route_meter_frame(_infc())
         self.assertTrue(sending.wait(5))
-        with self.assertLogs('momonga.momonga', 'WARNING') as logs:
-            for _ in range(_INFC_LIMIT + 3):
-                self.mo._route_meter_frame(_infc())
+        for _ in range(5):
+            self.mo._route_meter_frame(_infc())
         answering, = self._answering_threads() - before
         self.assertTrue(answering.daemon)       # it must not keep a program from ending
-        self.assertEqual(len(logs.output), 3)
 
         held.set()
         for _ in range(500):
             if not self.mo._infc_answering:
                 break
             time.sleep(0.01)
-        self.assertEqual(len(answered), 1 + _INFC_LIMIT)
+        self.assertEqual(len(answered), 6)
         self.assertTrue(all(0 < timeout <= 15 for _, timeout in answered))
 
     def test_the_next_one_finds_a_thread_again(self):
         for _ in range(3):
             self.assertIsNotNone(self._answer_to(_infc()))
             time.sleep(0.02)
-
-    def test_notifications_nobody_reads_do_not_pile_up_for_ever(self):
-        with patch('momonga.momonga._NOTIFICATION_LIMIT', 5), \
-             self.assertLogs('momonga.momonga', 'WARNING') as logs:
-            for i in range(7):
-                self.mo._route_meter_frame(_infc(properties=b'\x01\xe7\x04' + i.to_bytes(4, 'big')))
-        self.assertEqual(len(logs.output), 1)       # not one for each, for months on end
-        self.assertEqual([self.mo.get_notification(timeout=0)['properties'][0xE7]
-                          for _ in range(5)], [2, 3, 4, 5, 6])
-
-    def test_it_is_said_again_once_somebody_had_been_reading(self):
-        with patch('momonga.momonga._NOTIFICATION_LIMIT', 2), \
-             self.assertLogs('momonga.momonga', 'WARNING') as logs:
-            for _ in range(4):
-                self.mo._route_meter_frame(_infc())
-            self.mo.get_notification(timeout=0)
-            for _ in range(4):
-                self.mo._route_meter_frame(_infc())
-        self.assertEqual(len(logs.output), 2)
 
 
 class TestWhatTheModuleSaysOfTheReply(TimeBoxedTestCase):

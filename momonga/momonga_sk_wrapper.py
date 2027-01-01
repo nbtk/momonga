@@ -81,10 +81,6 @@ _STOP_CHECK_POLL = 0.5
 # how often the publisher looks up from the port to see if it should stop
 _PUBLISHER_READ_TIMEOUT = 1
 
-# how long a command in a signal handler waits for the one that is running. If it
-# is another thread's, that may end; if it is the one it interrupted, it cannot
-_INTERRUPTED_COMMAND_LIMIT = 0.5
-
 _PUBLISHER_JOIN_LIMIT = 5
 
 _BUF_CLEAR_LIMIT = 10
@@ -95,13 +91,6 @@ _PARTIAL_LINE_LIMIT = 30
 
 # what can only be the start of a line, whatever was there before it
 _LINE_STARTS = (b'EVENT ', b'ERXUDP ', b'OK', b'FAIL ')
-
-# lines kept for a command that is not there to read them. The next one throws
-# them away, but on a port that only listens there may never be a next one
-_IDLE_LINES_LIMIT = 1000
-
-# a credential shorter than this is as likely to be part of something else
-_SHORTEST_SECRET = 4
 
 # what SKSENDTO does where it has no key for the destination: 1 sends nothing,
 # 2 sends in the clear. Both encrypt where it has one. 0 never encrypts, and a
@@ -159,7 +148,8 @@ def _mask_secrets(text: str) -> str:
         index = text.find(name)
         if index >= 0:
             return text[:index + len(name)] + ' ****'
-    return text
+    # the end of the Route-B ID, which a scan prints
+    return _PAIR_ID.sub(r'\1****', text)
 
 
 class MomongaSkWrapper:
@@ -176,39 +166,20 @@ class MomongaSkWrapper:
         self._publisher_th_breaker = False
         self._publisher_th: threading.Thread | None = None
         self.publisher_exception: Exception | None = None
-        self.subscribers: dict[str, queue.SimpleQueue[Any]] = {'cmd_exec_q': queue.SimpleQueue()}
+        self.subscribers: dict[str, queue.Queue[Any]] = {'cmd_exec_q': queue.Queue()}
         self.device_strategy: DeviceStrategy = BP35C2Strategy()
         self._cmd_lock = threading.Lock()
-        self._here = threading.local()  # whether this thread is at a command
         # two threads that close the same descriptor may close somebody else's
-        self._port_lock = threading.RLock()
+        self._port_lock = threading.Lock()
         self._cancelled = False
         self._partial_line = b''
         self._partial_since = 0.0
-        self._secrets: set[str] = set()
         # the last datagram handed to the module, which is the one an EVENT 21 is
         # about: the module reports before it takes another command. Only where it
         # had to look for the address first can the report come after the next one
         self.last_payload: bytes | None = None
         # asked while opening, when there is no command for a close() to cancel
         self.should_stop: Callable[[], bool] | None = None
-
-    def _mask(self, text: str) -> str:
-        """Keep credentials out of logs and messages.
-
-        By the command they follow, and by value too: an echo that lost a byte
-        does not name its command any more. The pairing id a scan prints is the
-        end of the Route-B ID.
-        """
-        text = _PAIR_ID.sub(r'\1****', _mask_secrets(text))
-        for secret in self._secrets:
-            text = text.replace(secret, '****')
-        return text
-
-    def _keep_secret(self, value: str) -> None:
-        if len(value) >= _SHORTEST_SECRET:
-            # a new set each time: the publisher may be going through the old one
-            self._secrets = self._secrets | {value, str(value.encode())[2:-1]}
 
     @property
     def device_type(self) -> DeviceType:
@@ -370,7 +341,7 @@ class MomongaSkWrapper:
             data_bytes = self._port_or_raise.readline()
         data_bytes = self._join_partial_line(data_bytes)
         if data_bytes != b'':
-            logger.debug('<<< %s', self._mask(str(data_bytes)))
+            logger.debug('<<< %s', _mask_secrets(str(data_bytes)))
         return data_bytes.decode(errors='replace').split('\r\n')[0].strip('\r\n')
 
     def _join_partial_line(self, data: bytes) -> bytes:
@@ -408,7 +379,6 @@ class MomongaSkWrapper:
                 line = self._readline()
                 if line == '':
                     continue
-                self._drop_idle_lines()
                 for q in list(self.subscribers.values()):
                     q.put(line)
         except Exception as e:
@@ -422,14 +392,6 @@ class MomongaSkWrapper:
 
         logger.debug('The received packet publisher has been stopped.')
 
-    def _drop_idle_lines(self) -> None:
-        q = self.subscribers['cmd_exec_q']
-        try:
-            while q.qsize() >= _IDLE_LINES_LIMIT:
-                q.get_nowait()
-        except queue.Empty:  # a command started and threw them away itself
-            pass
-
     def _writeline(self,
                    line: str,
                    payload: bytes | None = None,
@@ -440,7 +402,7 @@ class MomongaSkWrapper:
             data_bytes = (line + '\r\n').encode()
         with _port('could not write to %s' % self.dev):
             self._port_or_raise.write(data_bytes)
-            logger.debug('>>> %s', self._mask(str(data_bytes)))
+            logger.debug('>>> %s', _mask_secrets(str(data_bytes)))
             self._port_or_raise.flush()
 
     def cancel_commands(self) -> None:
@@ -461,35 +423,12 @@ class MomongaSkWrapper:
                      deadline: float | None = None,
                      should_stop: Callable[[], bool] | None = None,
                      ) -> list[str]:
-        masked = self._mask(' '.join(command))
+        masked = _mask_secrets(' '.join(command))
         if deadline is not None:
             lock_timeout = deadline - time.monotonic()
             if lock_timeout <= 0:
                 raise MomongaSkCommandDeadlineExceeded(
                     'Ran out of time before running: %s' % masked)
-        interrupting = getattr(self._here, 'commanding', False)
-        if interrupting:
-            # a signal handler, most likely waiting for the command it interrupted,
-            # and that will not go on before the handler returns
-            lock_timeout = (_INTERRUPTED_COMMAND_LIMIT if lock_timeout < 0
-                            else min(lock_timeout, _INTERRUPTED_COMMAND_LIMIT))
-        self._here.commanding = True
-        try:
-            return self._run_command(command, wait_until, timeout, payload,
-                                     lock_timeout, deadline, should_stop, masked)
-        finally:
-            self._here.commanding = interrupting
-
-    def _run_command(self,
-                     command: list[str],
-                     wait_until: str | list[str],
-                     timeout: int | float | None,
-                     payload: bytes | None,
-                     lock_timeout: int | float,
-                     deadline: float | None,
-                     should_stop: Callable[[], bool] | None,
-                     masked: str,
-                     ) -> list[str]:
         if not self._acquire_cmd_lock(lock_timeout, should_stop):
             raise MomongaSkCommandBusy('Another SK command is still running: %s'
                                        % masked)
@@ -566,17 +505,17 @@ class MomongaSkWrapper:
                                               ' Close Momonga and open it again.')
                 if isinstance(r, _CommandsCancelled):
                     raise MomongaSkCommandCancelled('The command was cancelled: %s'
-                                                    % (self._mask(line)))
+                                                    % (_mask_secrets(line)))
             except queue.Empty:
                 self._raise_if_publisher_died()
                 raise MomongaNeedToReopen('The module did not respond to a command.'
-                                          ' Close Momonga and open it again: %s' % (self._mask(line))) from None
+                                          ' Close Momonga and open it again: %s' % (_mask_secrets(line))) from None
 
             if r.startswith('ERXUDP'):
                 continue
 
             if r[:4] == 'FAIL':
-                self._raise_fail_response(self._mask(line), self._mask(r))
+                self._raise_fail_response(_mask_secrets(line), r)
             else:
                 res.append(r)
                 matched = False
@@ -589,7 +528,7 @@ class MomongaSkWrapper:
         return res
 
     def _next_response_line(self,
-                            subscriber_q: queue.SimpleQueue[Any],
+                            subscriber_q: queue.Queue[Any],
                             remaining: int | float | None,
                             should_stop: Callable[[], bool] | None,
                             ) -> str | _PublisherStopped | _CommandsCancelled:
@@ -686,13 +625,11 @@ class MomongaSkWrapper:
     def sksetrbid(self,
                   rbid: str,
                   ) -> None:
-        self._keep_secret(rbid)
         self.exec_command(['SKSETRBID', rbid])
 
     def sksetpwd(self,
                  pwd: str,
                  ) -> None:
-        self._keep_secret(pwd)
         self.exec_command(['SKSETPWD', '%X' % len(pwd), pwd])
 
     def skscan(self,

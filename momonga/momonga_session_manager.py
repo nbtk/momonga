@@ -70,37 +70,6 @@ def require_count(name: str, value: object) -> None:
         raise MomongaValueError('%s must be a whole number of 1 or more, not %r' % (name, value))
 
 
-class _Flag:
-    """An Event on a lock that may be taken again by the thread that has it.
-
-    A close() in a signal handler runs on top of whatever it interrupted, which
-    may be a wait() for this. It shares the lock of those who set it, so that
-    nobody waits for it with another one in hand.
-    """
-
-    def __init__(self, lock: threading.RLock) -> None:
-        self._changed = threading.Condition(lock)
-        self._up = True
-
-    def is_set(self) -> bool:
-        return self._up
-
-    def set(self) -> None:
-        with self._changed:
-            self._up = True
-            self._changed.notify_all()
-
-    def clear(self) -> None:
-        with self._changed:
-            self._up = False
-
-    def wait(self, timeout: int | float | None = None) -> bool:
-        if self._up:    # nearly always, and then without the lock
-            return True
-        with self._changed:
-            return self._changed.wait_for(self.is_set, timeout)
-
-
 class MomongaSessionManager:
     def __init__(self,
                  rbid: str,
@@ -137,14 +106,14 @@ class MomongaSessionManager:
         self.session_established = False
         self._receiver_th: threading.Thread | None = None
         self.receiver_exception: Exception | None = None
-        self._gate_lock = threading.RLock()
+        self._gate_lock = threading.Lock()
         self._session_available = True
         self._rate_ok = True
-        self._xmit_allowed = _Flag(self._gate_lock)
+        self._xmit_allowed = threading.Event()
+        self._xmit_allowed.set()
         self._rejoin_lock = threading.Lock()
         self._closing = False
         self._close_lock = threading.RLock()
-        self._close_running = False  # only looked at with the lock held
         self._closes = 0
         self._close_due = False
         # tells an opening that it is not wanted any more, and goes on telling
@@ -154,11 +123,9 @@ class MomongaSessionManager:
 
         self.on_meter_frame: Callable[[SkParsedRxUdp], None] | None = None
 
-        # Queue has a lock that a close() in a signal handler would wait for, in the
-        # very thread that holds it. A SimpleQueue may be put to at any moment
-        self._pkt_sbsc_q: queue.SimpleQueue[Any] = queue.SimpleQueue()
-        self.recv_q: queue.SimpleQueue[Any] = queue.SimpleQueue()
-        self.notif_q: queue.SimpleQueue[Any] = queue.SimpleQueue()
+        self._pkt_sbsc_q: queue.Queue[Any] = queue.Queue()
+        self.recv_q: queue.Queue[Any] = queue.Queue()
+        self.notif_q: queue.Queue[Any] = queue.Queue()
 
     def __enter__(self) -> Self:
         return self.open()
@@ -230,12 +197,12 @@ class MomongaSessionManager:
                 logger.error('Gave up establishing a PANA session. Check the Route-B ID and password. Then try again.')
                 raise MomongaSkJoinFailure('Gave up establishing a PANA session. Check the Route-B ID and password. Then try again.') from e
 
-            self._pkt_sbsc_q = queue.SimpleQueue()
+            self._pkt_sbsc_q = queue.Queue()
             while not self.recv_q.empty():
                 self.recv_q.get()
             # a new queue rather than an emptied one: a reader of the last session
             # may still be passing SESSION_ENDED on to the next reader there
-            self.notif_q = queue.SimpleQueue()
+            self.notif_q = queue.Queue()
 
             self.receiver_exception = None
             self._receiver_th = threading.Thread(target=self._receiver, daemon=True)
@@ -284,16 +251,12 @@ class MomongaSessionManager:
         """
         logger.info('Closing the Momonga session...')
         with self._close_lock:
-            if self._close_running:  # by a signal handler, on top of a close()
-                return
             if closes is not None and self._closes != closes:
                 return
-            self._close_running = True
             self._close_due = False
             try:
                 self._close_locked()
             finally:
-                self._close_running = False
                 self._closes += 1
         logger.info('The Momonga session is closed.')
 

@@ -102,20 +102,5 @@ class TestExceptionMessages(TimeBoxedTestCase):
         self.assertNotIn(RBID, str(ctx.exception))
 
 
-class TestKeepingASecretWhileMasking(TimeBoxedTestCase):
-
-    def test_what_the_publisher_goes_through_does_not_change(self):
-        # a set that grows under a loop raises, and that ends the publisher
-        skw = _make_skw()
-        skw._keep_secret(RBID)
-        going_through = iter(skw._secrets)
-        next(going_through)
-
-        skw._keep_secret(PWD)
-
-        self.assertEqual(list(going_through), [])
-        self.assertEqual(skw._mask('%s %s' % (RBID, PWD)), '**** ****')
-
-
 if __name__ == '__main__':
     unittest.main()
