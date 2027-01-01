@@ -207,7 +207,8 @@ class MomongaSkWrapper:
 
     def _keep_secret(self, value: str) -> None:
         if len(value) >= _SHORTEST_SECRET:
-            self._secrets |= {value, str(value.encode())[2:-1]}
+            # a new set each time: the publisher may be going through the old one
+            self._secrets = self._secrets | {value, str(value.encode())[2:-1]}
 
     @property
     def device_type(self) -> DeviceType:
