@@ -182,7 +182,11 @@ class MomongaSessionManager:
             if self._close_due:
                 # somebody was about to, and would take this session for the one
                 # that was meant
-                self._close()
+                try:
+                    self._close()
+                except Exception as e:
+                    logger.warning('Failed to close the previous session. %s: %s',
+                                   type(e).__name__, e)
             self._closing = False
         try:
             self._raise_if_closing()

@@ -550,7 +550,9 @@ class Momonga:
         many times Momonga is opened again after that.
         """
         outer = getattr(self._local, 'life', None)
-        self._local.life = self._life if outer is None else outer
+        if outer is None:
+            with self._changed:     # a close() that has begun goes first
+                self._local.life = self._life
         try:
             yield
         finally:

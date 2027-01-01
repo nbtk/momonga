@@ -440,6 +440,25 @@ class TestWhatBeginsAfterAClose(_WithAModule, TimeBoxedTestCase):
         mo.close()
         _until(lambda: module.connected == 0)
 
+    def test_that_close_failing_is_no_reason_not_to_open(self):
+        module = self._module()
+        mo = self._momonga(module)
+        mo.open()
+        rest = mo._begin_closing()
+        close = mo.session_manager.skw.close
+
+        def failing():
+            close()
+            raise OSError('unplugged')
+
+        with patch.object(mo.session_manager.skw, 'close', failing):
+            with self.assertLogs('momonga.momonga_session_manager', 'WARNING') as logs:
+                mo.open()
+        self.assertIn('unplugged', ''.join(logs.output))
+        rest()
+        self.assertIsInstance(mo.get_instantaneous_power(), int)
+        mo.close()
+
     def test_a_close_that_was_carried_out_is_not_due_any_more(self):
         module = self._module()
         mo = self._momonga(module)
