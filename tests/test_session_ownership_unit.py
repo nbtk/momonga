@@ -419,6 +419,38 @@ class TestWhatBeginsAfterAClose(_WithAModule, TimeBoxedTestCase):
         self.assertIsInstance(out[0], MomongaNeedToReopen)
         _until(lambda: module.connected == 0)
 
+    def test_an_open_that_overtakes_the_close(self):
+        module = self._module()
+        mo = self._momonga(module)
+        mo.open()
+        rest = mo._begin_closing()      # and then the thread is slow
+        late = []
+
+        def hook(name):
+            if name == 'SKSCAN' and not late:
+                late.append(_in_thread(rest)[0])
+
+        module.hook = hook
+        mo.open()
+        late[0].join(10)
+        self.assertFalse(late[0].is_alive())
+        self.assertTrue(mo.is_open)
+        self.assertIsInstance(mo.get_instantaneous_power(), int)
+        self.assertEqual(module.connected, 1)
+        mo.close()
+        _until(lambda: module.connected == 0)
+
+    def test_a_close_that_was_carried_out_is_not_due_any_more(self):
+        module = self._module()
+        mo = self._momonga(module)
+        mo.open()
+        sm = mo.session_manager
+        with patch.object(sm, '_close_locked', wraps=sm._close_locked) as closed:
+            mo.close()
+            mo.open()
+            self.assertEqual(closed.call_count, 1)
+        mo.close()
+
     def _a_reader_waiting_for(self, mo):
         reader, out = _in_thread(lambda: mo.get_notification(timeout=20))
         time.sleep(0.1)
@@ -602,6 +634,23 @@ class TestASignalAtTheWorstMoment(_WithAModule, TimeBoxedTestCase):
             mo.open()
         self.assertEqual(ends, [None])
         _until(lambda: module.connected == 0)
+
+    def test_as_the_receiver_is_about_to_start(self):
+        module = self._module()
+        mo = self._momonga(module)
+        start, receivers = threading.Thread.start, []
+
+        def interrupted(th):
+            if th is mo.session_manager._receiver_th:
+                receivers.append(th)
+                mo.close()
+            start(th)
+
+        with patch.object(threading.Thread, 'start', interrupted), \
+             self.assertRaises(MomongaSkCommandCancelled):
+            mo.open()
+        receivers[0].join(5)
+        self.assertFalse(receivers[0].is_alive())
 
     def test_nobody_sees_open_what_is_closed_already(self):
         seen = []

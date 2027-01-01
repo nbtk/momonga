@@ -147,6 +147,7 @@ class MomongaSessionManager:
         self._close_lock = threading.RLock()
         self._close_running = False  # only looked at with the lock held
         self._closes = 0
+        self._close_due = False
         # tells an opening that it is not wanted any more, and goes on telling
         # it: _closing says only what this object was last asked to do
         self.should_stop: Callable[[], bool] | None = None
@@ -178,6 +179,10 @@ class MomongaSessionManager:
     def open(self) -> Self:
         logger.info('Opening a Momonga session...')
         with self._close_lock:  # let a close() that is still at it finish
+            if self._close_due:
+                # somebody was about to, and would take this session for the one
+                # that was meant
+                self._close()
             self._closing = False
         try:
             self._raise_if_closing()
@@ -271,7 +276,9 @@ class MomongaSessionManager:
 
     def close_later(self) -> Callable[[], None]:
         """What close() would do now, to be called when there is time for it."""
-        return functools.partial(self._close, self._closes)
+        rest = functools.partial(self._close, self._closes)
+        self._close_due = True
+        return rest
 
     def _close(self, closes: int | None = None) -> None:
         """Close, or leave it at that if somebody did since there had been closes.
@@ -287,6 +294,7 @@ class MomongaSessionManager:
             if closes is not None and self._closes != closes:
                 return
             self._close_running = True
+            self._close_due = False
             try:
                 self._close_locked()
             finally:
@@ -327,8 +335,9 @@ class MomongaSessionManager:
 
     def _stop_receiver(self) -> None:
         if self._receiver_th is not None:
+            # to close the receiver thread, also if it is only about to be started
+            self._pkt_sbsc_q.put(_STOP_RECEIVER)
             if self._receiver_th.is_alive():
-                self._pkt_sbsc_q.put(_STOP_RECEIVER)  # to close the receiver thread.
                 self._receiver_th.join(timeout=_RECEIVER_JOIN_LIMIT)
                 if self._receiver_th.is_alive():
                     logger.warning('The packet receiver is still running. It is inside'
