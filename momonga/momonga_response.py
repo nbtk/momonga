@@ -57,7 +57,7 @@ class MomongaSkResponseBase:
             self.decode()
         except MomongaSkResponseNotExpected:
             raise
-        except (ValueError, LookupError) as err:
+        except (ValueError, LookupError, OverflowError) as err:
             raise MomongaSkResponseNotExpected(
                 'Could not read the %s response: %s: %s'
                 % (type(self).__name__, type(err).__name__, err)) from err

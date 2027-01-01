@@ -294,8 +294,11 @@ class MomongaSessionManager:
                 if raw is _STOP_RECEIVER:
                     break
                 if raw is PUBLISHER_STOPPED:
-                    raise MomongaNeedToReopen('The packet publisher has stopped.'
-                                              ' Close Momonga and open it again.')
+                    cause = self.skw.publisher_exception
+                    raise MomongaNeedToReopen('The packet publisher has stopped.%s'
+                                              ' Close Momonga and open it again.'
+                                              % ('' if cause is None else ' %s: %s.'
+                                                 % (type(cause).__name__, cause))) from cause
 
                 parsed = parse_sk_line(raw, self.skw.device_strategy)
 

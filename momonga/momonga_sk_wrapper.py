@@ -2,6 +2,7 @@ import builtins
 import logging
 import threading
 import queue
+import re
 import serial
 import time
 
@@ -146,6 +147,9 @@ def _port(what: str,
     return _Wrap()
 
 
+_PAIR_ID = re.compile(r'(PairID:)\s*\w+')
+
+
 def _mask_secrets(text: str) -> str:
     for name in _SECRET_COMMANDS:
         index = text.find(name)
@@ -178,8 +182,9 @@ class MomongaSkWrapper:
         self._partial_line = b''
         self._partial_since = 0.0
         self._secrets: set[str] = set()
-        # the last datagram handed to the module, which is the one an EVENT 21
-        # is about: the module reports before it takes another command
+        # the last datagram handed to the module, which is the one an EVENT 21 is
+        # about: the module reports before it takes another command. Only where it
+        # had to look for the address first can the report come after the next one
         self.last_payload: bytes | None = None
         # asked while opening, when there is no command for a close() to cancel
         self.should_stop: Callable[[], bool] | None = None
@@ -188,9 +193,10 @@ class MomongaSkWrapper:
         """Keep credentials out of logs and messages.
 
         By the command they follow, and by value too: an echo that lost a byte
-        does not name its command any more.
+        does not name its command any more. The pairing id a scan prints is the
+        end of the Route-B ID.
         """
-        text = _mask_secrets(text)
+        text = _PAIR_ID.sub(r'\1****', _mask_secrets(text))
         for secret in self._secrets:
             text = text.replace(secret, '****')
         return text

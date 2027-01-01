@@ -10,8 +10,9 @@ distinguishable from a module that stopped answering.
 Run:
   python -m unittest tests/test_cause_chaining_unit.py -v
 """
+import socket
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import serial
 
@@ -19,6 +20,7 @@ import momonga
 from momonga.momonga_exception import MomongaIOError, MomongaNeedToReopen
 from momonga.momonga_session_manager import MomongaSessionManager
 from momonga.momonga_sk_wrapper import MomongaSkWrapper
+from tests._fake_module import FakeModule, without_the_wait_for_a_real_port
 from tests._timebox import TimeBoxedTestCase
 
 
@@ -94,6 +96,40 @@ class TestTheMessageStillCarriesIt(TimeBoxedTestCase):
 
         self.assertIn('MomongaIOError', str(caught.exception))
         self.assertIn('device disconnected', str(caught.exception))
+
+
+class TestThroughTheWholeStack(TimeBoxedTestCase):
+
+    @staticmethod
+    def _causes(error):
+        while error is not None:
+            yield error
+            error = error.__cause__
+
+    def test_an_unplugged_dongle_is_found_behind_a_failed_request(self):
+        with without_the_wait_for_a_real_port():
+            module = FakeModule()
+            self.addCleanup(module.stop)
+            mo = momonga.Momonga('', '', module.url)
+            self.addCleanup(mo.close)
+            mo.internal_xmit_interval = 0
+            mo.open()
+            module._conn.shutdown(socket.SHUT_RDWR)
+            mo.session_manager._receiver_th.join(5)
+            with self.assertRaises(MomongaNeedToReopen) as caught:
+                mo.get_instantaneous_power()
+        self.assertTrue(any(isinstance(e, MomongaIOError) for e in self._causes(caught.exception)),
+                        list(self._causes(caught.exception)))
+        self.assertIn('MomongaIOError', str(caught.exception))
+
+    def test_what_a_recovery_failed_of_is_the_cause(self):
+        mo = momonga.Momonga('', '', '/dev/ttyUSB0', reopen_delays=[0])
+        failure = momonga.MomongaSkScanFailure('no PAN')
+        with patch.object(mo, '_request', side_effect=MomongaNeedToReopen('lost')), \
+             patch.object(mo, 'reopen', side_effect=failure), \
+             self.assertRaises(MomongaNeedToReopen) as caught:
+            mo.get_instantaneous_power()
+        self.assertIs(caught.exception.__cause__, failure)
 
 
 if __name__ == '__main__':

@@ -182,6 +182,7 @@ class Momonga:
             tuple[bytes, float, MomongaSessionManager]] = collections.deque()
         self._infc_lock = threading.Lock()
         self._infc_answering = False
+        self._dropping_notifications = False
         self._rbid: str = rbid
         self._pwd: str = pwd
         self._dev: str = dev
@@ -337,13 +338,18 @@ class Momonga:
 
     def _keep_notification(self, frame: SkParsedRxUdp) -> None:
         notif_q = self.session_manager.notif_q
-        if notif_q.qsize() >= _NOTIFICATION_LIMIT:
+        if notif_q.qsize() < _NOTIFICATION_LIMIT:
+            self._dropping_notifications = False
+        else:
             try:
                 notif_q.get_nowait()
-                logger.warning('Dropping the oldest of %d notifications. Nobody is reading them.',
-                               _NOTIFICATION_LIMIT)
             except queue.Empty:
                 pass
+            # once will do: a program that only asks for readings never reads them
+            if not self._dropping_notifications:
+                logger.warning('Keeping only the latest %d notifications from now on.'
+                               ' Nobody is reading them.', _NOTIFICATION_LIMIT)
+            self._dropping_notifications = True
         notif_q.put(frame)
 
     def _answer_infc(self, data: bytes) -> None:
@@ -705,7 +711,7 @@ class Momonga:
             logger.warning('Failed to send INFC_Res.', exc_info=True)
 
     def _get_transaction_id(self) -> int:
-        self._transaction_id += 1
+        self._transaction_id = (self._transaction_id + 1) & 0xFFFF
         return self._transaction_id
 
     @staticmethod
@@ -854,6 +860,7 @@ class Momonga:
         while not session_manager.recv_q.empty():
             session_manager.recv_q.get()  # drops stored data
 
+        ignored: MomongaResponseNotExpected | None = None
         xmit_budget = self.xmit_timeout
         for _ in range(self.xmit_retries):
             # the meter may have had the last one, even if the module says it
@@ -902,17 +909,13 @@ class Momonga:
                     else:
                         continue
                 elif isinstance(res, SkParsedRxUdp):
-                    if res.dst_port != ECHONET_LITE_PORT:  # the source port is not specified
-                        continue
-                    elif res.side:
-                        continue
-                    elif res.src_addr != session_manager.smart_meter_addr:
-                        continue
-
                     answered = tids.get(res.data[ECHONET_TID_SLICE], tid)
                     try:
+                        self._raise_if_from_elsewhere(res, session_manager.smart_meter_addr)
                         res_properties = self._extract_response_payload(res.data, answered, req_properties)
-                    except MomongaResponseNotExpected:
+                    except MomongaResponseNotExpected as e:
+                        logger.warning('Ignoring a packet that does not answer the request. %s', e)
+                        ignored = e
                         continue
 
                     logger.info('Successfully received a response packet for transaction id "%04X".', answered)
@@ -921,7 +924,18 @@ class Momonga:
                     continue
         logger.error('Gave up obtaining a response for transaction id "%04X". Close Momonga and open it again.', tid)
         raise MomongaNeedToReopen('Gave up obtaining a response for transaction id "%04X".'
-                                  ' Close Momonga and open it again.' % tid)
+                                  ' Close Momonga and open it again.%s'
+                                  % (tid, '' if ignored is None else
+                                     ' The last packet that came was ignored: %s' % ignored)) from ignored
+
+    @staticmethod
+    def _raise_if_from_elsewhere(res: SkParsedRxUdp, smart_meter_addr: str | None) -> None:
+        if res.dst_port != ECHONET_LITE_PORT:  # the source port is not specified
+            raise MomongaResponseNotExpected('It was sent to port %d.' % res.dst_port)
+        if res.side:
+            raise MomongaResponseNotExpected('It came in on the HAN side.')
+        if res.src_addr != smart_meter_addr:
+            raise MomongaResponseNotExpected('It did not come from the smart meter.')
 
     def _session_in_use(self) -> MomongaSessionManager | None:
         """The session a request is about to go through, if there is one.
@@ -941,7 +955,9 @@ class Momonga:
     def _as_reopen_error(err: Exception) -> MomongaNeedToReopen:
         if isinstance(err, MomongaNeedToReopen):
             return err
-        return MomongaNeedToReopen('%s: %s' % (type(err).__name__, err))
+        wrapped = MomongaNeedToReopen('%s: %s' % (type(err).__name__, err))
+        wrapped.__cause__ = err
+        return wrapped
 
     def _request_with_recovery(self,
                                esv: EchonetServiceCode,

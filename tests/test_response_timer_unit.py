@@ -8,6 +8,7 @@ request be sent again under the transaction id that timed out (2.4.3).
 Run:
   python -m unittest tests/test_response_timer_unit.py -v
 """
+import dataclasses
 import math
 import threading
 import time
@@ -16,7 +17,8 @@ import unittest
 from momonga.momonga import Momonga
 from momonga.momonga_echonet_data import EchonetProperty
 from momonga.momonga_echonet_enum import EchonetPropertyCode as EPC
-from momonga.momonga_exception import MomongaNeedToReopen, MomongaValueError
+from momonga.momonga_exception import (MomongaNeedToReopen, MomongaResponseNotExpected,
+                                       MomongaValueError)
 from tests.test_request_loop_unit import (NEIGHBOR_DISCOVERY, POWER, SENT, TX_DONE,
                                           _AModuleThatReportsItsSends, _event, _reply)
 from tests._timebox import TimeBoxedTestCase
@@ -112,6 +114,52 @@ class TestTheNextAttempt(_AModuleThatReportsItsSends):
         self.script = [['reply']]
         self.assertEqual(self.mo.request_to_get(set()), {})
         self.assertEqual(self.attempts, [])
+
+
+class TestAnAnswerThatCouldNotBeUsed(_AModuleThatReportsItsSends):
+    """It is waited past, but not in silence: a meter all of whose answers fail
+    the same check would look like one that does not answer."""
+
+    def _given_up_on(self, **changes):
+        answer = dataclasses.replace(_reply(b'\x00\x01'), **changes)
+        self.mo.xmit_retries, self.mo._transaction_id = 1, 0
+        self.script = [[answer]]
+        with self.assertLogs('momonga.momonga', 'WARNING') as logs, \
+             self.assertRaises(MomongaNeedToReopen) as caught:
+            self.mo.get_instantaneous_power()
+        self.assertIsInstance(caught.exception.__cause__, MomongaResponseNotExpected)
+        reason = str(caught.exception.__cause__)
+        self.assertIn(reason, str(caught.exception))
+        self.assertIn(reason, ' '.join(logs.output))
+        return reason
+
+    def test_the_reason_is_told(self):
+        whole = _reply(b'\x00\x01').data
+        for changes, reason in (({'data': whole + b'\x00'}, 'wrong length'),
+                                ({'data': whole[:2] + b'\x77\x77' + whole[4:]}, 'transaction'),
+                                ({'dst_port': 716}, 'port 716'),
+                                ({'side': 1}, 'HAN'),
+                                ({'src_addr': 'FE80::2'}, 'smart meter')):
+            with self.subTest(reason=reason):
+                self.assertIn(reason, self._given_up_on(**changes))
+
+    def test_silence_has_no_reason(self):
+        self.mo.xmit_retries, self.script = 1, [[]]
+        with self.assertRaises(MomongaNeedToReopen) as caught:
+            self.mo.get_instantaneous_power()
+        self.assertIsNone(caught.exception.__cause__)
+        self.assertNotIn('ignored', str(caught.exception))
+
+
+class TestTheTransactionIdHasTwoBytes(_AModuleThatReportsItsSends):
+
+    def test_it_starts_over(self):
+        self.mo._transaction_id = 0xFFFE
+        self.script = [['reply']]
+        for _ in range(3):
+            self.assertEqual(self.mo.get_instantaneous_power(), POWER)
+        self.assertEqual(self.attempts, [b'\xff\xff', b'\x00\x00', b'\x00\x01'])
+        self.assertEqual(self.mo._transaction_id, 1)
 
 
 if __name__ == '__main__':

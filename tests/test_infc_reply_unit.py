@@ -167,9 +167,19 @@ class TestManyAtOnce(_AReceivingMomonga):
              self.assertLogs('momonga.momonga', 'WARNING') as logs:
             for i in range(7):
                 self.mo._route_meter_frame(_infc(properties=b'\x01\xe7\x04' + i.to_bytes(4, 'big')))
-        self.assertEqual(len(logs.output), 2)
+        self.assertEqual(len(logs.output), 1)       # not one for each, for months on end
         self.assertEqual([self.mo.get_notification(timeout=0)['properties'][0xE7]
                           for _ in range(5)], [2, 3, 4, 5, 6])
+
+    def test_it_is_said_again_once_somebody_had_been_reading(self):
+        with patch('momonga.momonga._NOTIFICATION_LIMIT', 2), \
+             self.assertLogs('momonga.momonga', 'WARNING') as logs:
+            for _ in range(4):
+                self.mo._route_meter_frame(_infc())
+            self.mo.get_notification(timeout=0)
+            for _ in range(4):
+                self.mo._route_meter_frame(_infc())
+        self.assertEqual(len(logs.output), 2)
 
 
 class TestWhatTheModuleSaysOfTheReply(TimeBoxedTestCase):

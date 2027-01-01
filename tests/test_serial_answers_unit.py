@@ -7,8 +7,10 @@ Run:
 import unittest
 from unittest.mock import MagicMock, patch
 
+from momonga.momonga_device import BP35C2Strategy, parse_sk_line
 from momonga.momonga_exception import (MomongaIOError, MomongaSkCommandUnsupported,
                                        MomongaSkResponseNotExpected)
+from momonga.momonga_response import SkScanResponse
 from momonga.momonga_sk_wrapper import MomongaSkWrapper
 from tests._timebox import TimeBoxedTestCase
 
@@ -83,6 +85,12 @@ class TestCredentialsStayOutOfTheLog(TimeBoxedTestCase):
         self.assertEqual(text.count('****'), 2)
 
 
+    def test_the_end_of_the_id_that_a_scan_prints(self):
+        skw = _wrapper(b'  PairID:CCDDEEFF\r\n')
+        with self.assertLogs('momonga.momonga_sk_wrapper', 'DEBUG') as logs:
+            self.assertEqual(skw._readline().strip(), 'PairID:CCDDEEFF')
+        self.assertNotIn('CCDDEEFF', ' '.join(logs.output))
+
     def test_also_as_bytes_are_written_in_python(self):
         skw = _wrapper(b'x AB\\CD\r\n')
         with patch.object(skw, 'exec_command'):
@@ -139,6 +147,18 @@ class TestTheOptionCommands(TimeBoxedTestCase):
              patch.object(skw, '_exec_wopt', side_effect=MomongaSkCommandUnsupported('WOPT')):
             with self.assertRaises(MomongaSkCommandUnsupported):
                 skw.open()
+
+
+class TestANumberBeyondAllMeasure(TimeBoxedTestCase):
+
+    def test_it_makes_the_line_unreadable_and_no_more(self):
+        huge = 'F' * 300
+        line = ('ERXUDP FE80::1 FE80::2 0E1A 0E1A 020000FFFE000002 %s 1 0 0001 00' % huge)
+        self.assertIsNone(parse_sk_line(line, BP35C2Strategy()))
+        res = ['EVENT 20 FE80::1 0', 'EPANDESC', '  Channel:21', '  Channel Page:01', '  Pan ID:8888',
+               '  Addr:00112233445566AA', '  LQI:' + huge, '  Side:0', '  PairID:12345678', 'EVENT 22 FE80::1 0']
+        with self.assertRaises(MomongaSkResponseNotExpected):
+            SkScanResponse(res, BP35C2Strategy().decode_scan_side)
 
 
 class TestOpeningAgain(TimeBoxedTestCase):
