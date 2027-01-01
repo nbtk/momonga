@@ -20,7 +20,7 @@ from momonga import AsyncMomonga, Momonga
 from momonga.momonga_exception import (MomongaNeedToReopen, MomongaRuntimeError,
                                        MomongaSkCommandCancelled,
                                        MomongaSkScanFailure, MomongaValueError)
-from tests._fake_module import FakeModule
+from tests._fake_module import FakeModule, without_the_wait_for_a_real_port
 from tests._timebox import TimeBoxedAsyncTestCase, TimeBoxedTestCase
 
 
@@ -47,6 +47,10 @@ def _in_thread(call):
 
 
 class _WithAModule:
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(without_the_wait_for_a_real_port())
 
     def _module(self):
         module = FakeModule()
@@ -137,6 +141,63 @@ class TestAClosedMomongaStaysClosed(_WithAModule, TimeBoxedTestCase):
         self.assertIsInstance(out[0], MomongaNeedToReopen)
 
 
+class TestACloseThatLandsBetweenTwoSteps(_WithAModule, TimeBoxedTestCase):
+    """Opening goes through several layers, and close() has to count in each."""
+
+    def test_while_the_port_is_being_opened(self):
+        module = self._module()
+        mo = self._momonga(module)
+        skw = mo.session_manager.skw
+        real = skw.open
+        with patch.object(skw, 'open', lambda: (real(), mo.close())):
+            with self.assertRaises(MomongaSkCommandCancelled):
+                mo.open()
+        self.assertEqual(module.count('SKSCAN'), 0)
+        _until(lambda: module.connected == 0)
+
+    def test_when_the_port_complains_about_being_closed(self):
+        mo = self._momonga(self._module())
+
+        def scan(**_kwargs):
+            mo.close()
+            raise TypeError('a file descriptor that is None')
+
+        with patch.object(mo.session_manager.skw, 'skscan', scan):
+            with self.assertRaises(MomongaSkCommandCancelled) as caught:
+                mo.open()
+        self.assertIsInstance(caught.exception.__cause__, TypeError)
+
+    def test_the_same_complaint_is_passed_on_if_nobody_closed_it(self):
+        mo = self._momonga(self._module())
+        with patch.object(mo.session_manager.skw, 'skscan', side_effect=TypeError('a bug')):
+            with self.assertRaises(TypeError):
+                mo.open()
+
+    def test_when_the_session_is_up_but_not_yet_in_use(self):
+        module = self._module()
+        mo = self._momonga(module)
+        real = mo.session_manager.open
+
+        def open_then_close():
+            real()
+            mo._close_requested.set()
+
+        with patch.object(mo.session_manager, 'open', open_then_close):
+            with self.assertRaises(MomongaSkCommandCancelled):
+                mo.open()
+        self.assertEqual(module.count('SKSENDTO'), 0)
+        self.assertFalse(mo.is_open)
+        _until(lambda: module.connected == 0)
+
+    def test_after_the_last_question_of_the_opening(self):
+        module = self._module()
+        mo = self._momonga(module)
+        with patch.object(mo, '_init_energy_unit', mo._close_requested.set):
+            with self.assertRaises(MomongaSkCommandCancelled):
+                mo.open()
+        _until(lambda: module.connected == 0)
+
+
 class TestWhatOthersSeeWhileTheSessionIsRebuilt(_WithAModule, TimeBoxedTestCase):
 
     def _recovering(self, **kwargs):
@@ -162,6 +223,39 @@ class TestWhatOthersSeeWhileTheSessionIsRebuilt(_WithAModule, TimeBoxedTestCase)
         started = time.monotonic()
         self.assertIsNone(mo.get_notification(timeout=0.3))
         self.assertGreaterEqual(time.monotonic() - started, 0.25)
+
+    def test_a_reader_hears_that_the_rebuild_failed(self):
+        mo = Momonga('', '', '/dev/ttyUSB0')
+        mo._reopen_done.clear()
+        reader, out = _in_thread(lambda: mo.get_notification(timeout=10))
+        time.sleep(0.05)
+        self.assertTrue(reader.is_alive())
+        mo._session_lost = True
+        mo._reopen_done.set()
+        reader.join(5)
+        self.assertIsInstance(out[0], MomongaNeedToReopen)
+
+    def test_opening_or_closing_by_hand_settles_a_lost_session(self):
+        for settle in ('open', 'close'):
+            with self.subTest(settle=settle):
+                module = self._module()
+                mo = self._momonga(module)
+                mo.open()
+                module.pan_found = False
+                with self.assertRaises(MomongaSkScanFailure):
+                    mo.reopen()
+                with self.assertRaises(MomongaNeedToReopen):
+                    mo.get_instantaneous_power()
+
+                if settle == 'close':
+                    mo.close()
+                else:
+                    with self.assertRaises(MomongaSkScanFailure):
+                        mo.open()
+
+                with self.assertRaises(MomongaRuntimeError) as caught:
+                    mo.get_instantaneous_power()
+                self.assertNotIsInstance(caught.exception, MomongaNeedToReopen)
 
     def test_a_session_nobody_rebuilds_is_lost_rather_than_never_opened(self):
         module = self._module()
@@ -213,6 +307,33 @@ class TestTheSessionIsRebuiltOnlyOnce(_WithAModule, TimeBoxedTestCase):
         self.assertEqual((first_out, second_out), ([None], [None]))
         self.assertEqual(module.count('SKJOIN') - joins, 1)
         self.assertTrue(mo.is_open)
+
+    def test_the_second_reopen_tries_for_itself_if_the_first_failed(self):
+        module = self._module()
+        mo = self._momonga(module)
+        mo.open()
+        held = threading.Event()
+        module.pan_found = False
+
+        def slowly(name):
+            if name == 'SKSCAN' and module.count('SKSCAN') == 2:
+                held.wait(5)
+
+        module.hook = slowly
+        first, first_out = _in_thread(mo.reopen)
+        _until(lambda: module.count('SKSCAN') == 2)
+        second, second_out = _in_thread(mo.reopen)
+        time.sleep(0.1)
+        held.set()
+        first.join(10)
+        module.pan_found = True
+        second.join(10)
+
+        self.assertIsInstance(first_out[0], MomongaSkScanFailure)
+        # whether it got in before the PAN was back does not matter here
+        self.assertEqual(module.count('SKSCAN'), 3)
+        self.assertEqual(len(second_out), 1)
+        self.assertEqual(mo.is_open, second_out == [None])
 
     def test_a_request_refused_during_a_rebuild_leaves_the_new_session_alone(self):
         mo = Momonga('', '', '/dev/ttyUSB0', reopen_delays=[0])
@@ -285,6 +406,29 @@ class TestAnOpeningThatFailsLeavesNothingOpen(_WithAModule, TimeBoxedTestCase):
         mo.session_manager.close()
 
 
+    def test_nor_does_one_that_fails_after_the_session_was_up(self):
+        mo = self._momonga(self._module())
+        real = mo.session_manager.close
+        with patch.object(mo, '_init_energy_unit', side_effect=MomongaNeedToReopen('why')), \
+             patch.object(mo.session_manager, 'close', side_effect=RuntimeError('and this too')), \
+             self.assertLogs('momonga.momonga', 'WARNING'):
+            with self.assertRaises(MomongaNeedToReopen):
+                mo.open()
+        self.assertFalse(mo.is_open)
+        real()
+
+    def test_nor_does_a_port_that_will_not_close(self):
+        mo = self._momonga(self._module())
+        skw = mo.session_manager.skw
+        real = skw.close
+        with patch.object(skw, 'detect_device', side_effect=MomongaSkCommandCancelled('why')), \
+             patch.object(skw, 'close', side_effect=RuntimeError('and this too')), \
+             self.assertLogs('momonga.momonga_sk_wrapper', 'WARNING'):
+            with self.assertRaises(MomongaSkCommandCancelled):
+                skw.open()
+        real()
+
+
 class TestTheAsyncWrapper(_WithAModule, TimeBoxedAsyncTestCase):
 
     async def test_cancelling_the_way_in_closes_what_was_opened(self):
@@ -316,6 +460,19 @@ class TestTheAsyncWrapper(_WithAModule, TimeBoxedAsyncTestCase):
                 break
             await asyncio.sleep(0.01)
         self.assertEqual(module.connected, 0)
+
+    async def test_a_close_that_fails_does_not_replace_the_cancellation(self):
+        amo = AsyncMomonga('', '', '/dev/ttyUSB0')
+        opening = threading.Event()
+        with patch.object(amo._sync, 'open', lambda: (opening.set(), time.sleep(0.2))), \
+             patch.object(amo._sync, 'close', side_effect=RuntimeError('no')), \
+             self.assertLogs('momonga.momonga_async', 'WARNING'):
+            task = asyncio.create_task(amo.__aenter__())
+            while not opening.is_set():
+                await asyncio.sleep(0.01)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
 
     async def test_open_returns_the_instance_like_the_other_one(self):
         amo = self._momonga(self._module(), AsyncMomonga)

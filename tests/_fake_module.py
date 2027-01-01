@@ -4,8 +4,10 @@ Opened through pyserial's socket:// it runs everything from the port up for
 real - the publisher, the receiver, the session manager and the locks between
 them - which is where the faults about who closes what, and when, live.
 """
+import contextlib
 import socket
 import threading
+from unittest.mock import patch
 
 from momonga.momonga_echonet_enum import (CONTROLLER_EOJ, ECHONET_LITE_EHD,
                                           SMART_METER_EOJ)
@@ -17,6 +19,15 @@ _FOUND = ('EVENT 20 %s 0\r\nEPANDESC\r\n  Channel:21\r\n  Channel Page:09\r\n'
           '  PairID:00112233\r\nEVENT 22 %s 0\r\n' % (METER, METER))
 _NOT_FOUND = 'EVENT 22 %s 0\r\n' % METER
 _SERIES = b'\x00\x00\x00\x01' * 48
+
+
+@contextlib.contextmanager
+def without_the_wait_for_a_real_port():
+    """Opening spends two seconds listening for leftovers, and the reader looks
+    up once a second. Neither has anything to do with what is tested here."""
+    with patch('momonga.momonga_sk_wrapper._PUBLISHER_READ_TIMEOUT', 0.05), \
+         patch('momonga.momonga_sk_wrapper.MomongaSkWrapper._clear_buf', lambda _self: None):
+        yield
 
 
 class FakeModule:

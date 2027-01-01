@@ -122,6 +122,32 @@ class TestARejoinThatStartsWithoutAnExpiry(TimeBoxedTestCase):
             sm.xmitter(b'\x00', timeout=20)
 
 
+class TestEventsOfTheSessionsEnd(TimeBoxedTestCase):
+
+    def _after(self, event):
+        sm = _make_sm()
+        _start_receiver(sm)
+        with self.assertLogs('momonga.momonga_session_manager', 'DEBUG') as logs:
+            sm._pkt_sbsc_q.put('%s %s 0' % (event, ADDR))
+            sm._pkt_sbsc_q.put('EVENT 33 %s 0' % ADDR)   # so the one before has been dealt with
+            deadline = time.monotonic() + 5
+            while 'released' not in ''.join(logs.output) and time.monotonic() < deadline:
+                time.sleep(0.01)
+        return sm, logs.output
+
+    def test_a_request_to_end_it_is_noted_and_nothing_else(self):
+        # what follows it is not documented, so sending goes on being tried
+        sm, logs = self._after('EVENT 26')
+        self.assertTrue(sm._xmit_allowed.is_set())
+        self.assertTrue(any('asked to end' in line for line in logs))
+
+    def test_an_end_answered_or_not_stops_sending(self):
+        for event in ('EVENT 27', 'EVENT 28'):
+            with self.subTest(event=event):
+                sm, _ = self._after(event)
+                self.assertFalse(sm._xmit_allowed.is_set())
+
+
 class TestClosingFromTwoThreads(TimeBoxedTestCase):
 
     def test_they_do_not_trip_over_each_other(self):

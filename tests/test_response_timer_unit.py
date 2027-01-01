@@ -48,6 +48,14 @@ class TestTheSpecifiedTimers(TimeBoxedTestCase):
         self.assertEqual(self._timer(EPC.instantaneous_power), 20)
 
 
+class TestWhatTheManualGivesAsDefaults(TimeBoxedTestCase):
+
+    def test_they_are_the_defaults(self):
+        mo = Momonga('', '', '/dev/ttyUSB0')
+        self.assertEqual((mo.xmit_retries, mo.recv_timeout, mo.xmit_timeout,
+                          mo.internal_xmit_interval), (12, None, 300, 5))
+
+
 class TestValuesThatCannotWork(TimeBoxedTestCase):
 
     def test_they_are_refused_when_set(self):
