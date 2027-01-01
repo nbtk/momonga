@@ -92,7 +92,7 @@ class TestThereAreTypedGettersToCheck(TimeBoxedTestCase):
     def test_none_of_them_calls_its_parser_directly(self):
         """A getter added the old way would be outside every handler the
         manual describes, and nothing else here would notice."""
-        source = pathlib.Path('momonga/momonga.py').read_text()
+        source = pathlib.Path('momonga/momonga.py').read_text(encoding='utf-8')
 
         self.assertNotIn('return EchonetDataParser.parse_', source)
 
