@@ -1379,24 +1379,25 @@ class TestWhereTheKeyIsNotThere(_WithAModule, TimeBoxedTestCase):
         self.assertEqual(self._secs(), {'2'})
 
     def test_it_can_be_told_never_to_send_in_the_clear(self):
-        self.assertEqual(self._secs(sksendto_sec=1), {'1'})
+        self.assertEqual(self._secs(require_encryption=True), {'1'})
 
     def test_it_survives_a_reopen(self):
         module = self._module()
-        mo = self._momonga(module, sksendto_sec=1)
+        mo = self._momonga(module, require_encryption=True)
         mo.open()
         mo.reopen()
         self.assertEqual({line.split()[4] for line in module.lines
                           if line.startswith('SKSENDTO')}, {'1'})
 
     def test_the_async_one_passes_it_on(self):
-        amo = AsyncMomonga('', '', '/dev/ttyUSB0', sksendto_sec=1)
+        amo = AsyncMomonga('', '', '/dev/ttyUSB0', require_encryption=True)
         self.assertEqual(amo._sync.session_manager.skw.sksendto_sec, 1)
 
-    def test_anything_else_is_refused(self):
-        for sec in (0, 3, -1):
-            with self.subTest(sec=sec), self.assertRaises(momonga.MomongaValueError):
-                Momonga('', '', '/dev/ttyUSB0', sksendto_sec=sec)
+    def test_it_is_given_by_name_only(self):
+        # the two classes differ in what comes after reopen_delays
+        for cls, before in ((Momonga, (3, 3)), (AsyncMomonga, (None, 3, 3))):
+            with self.subTest(cls=cls.__name__), self.assertRaises(TypeError):
+                cls('', '', '/dev/ttyUSB0', 115200, True, None, *before, True)
 
 
 if __name__ == '__main__':

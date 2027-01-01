@@ -37,7 +37,7 @@ from .momonga_response import SkEventNum, SkTxResult, SkParsedEvent, SkParsedRxU
 from .momonga_session_manager import (GATE_WAIT_LIMIT, require_count,
                                       MomongaSessionManager,
                                       SESSION_ENDED)
-from .momonga_sk_wrapper import DEFAULT_SKSENDTO_SEC
+from .momonga_sk_wrapper import DEFAULT_SKSENDTO_SEC, SKSENDTO_SEC_ENCRYPTED
 
 _Parsed = TypeVar('_Parsed')
 
@@ -146,7 +146,8 @@ class Momonga:
                  reopen_delays: Iterable[float] | Callable[[], Iterable[float]] | None = None,
                  scan_retries: int = 3,
                  join_retries: int = 3,
-                 sksendto_sec: int = DEFAULT_SKSENDTO_SEC,
+                 *,
+                 require_encryption: bool = False,
                  ) -> None:
         for name, value in (('rbid', rbid), ('pwd', pwd), ('dev', dev)):
             _require_str(name, value)
@@ -192,7 +193,8 @@ class Momonga:
         self._reset_dev: bool = reset_dev
         self._scan_retries = scan_retries
         self._join_retries = join_retries
-        self._sksendto_sec = sksendto_sec
+        self._sksendto_sec = (SKSENDTO_SEC_ENCRYPTED if require_encryption
+                              else DEFAULT_SKSENDTO_SEC)
         self.session_manager = self._new_session_manager()
 
     def _new_session_manager(self) -> MomongaSessionManager:

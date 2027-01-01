@@ -84,7 +84,7 @@ dev = 'socket://127.0.0.1:7000'
 ```
 
 # Logging
-Momongaには下記のロガーがある。
+Momongaには下記のロガーがある。どれも`momonga`の下にあるので、`logging.getLogger('momonga')`でまとめて設定することもできる。
 
 ## momonga.logger
 ECHONET Liteスマートメータークラスを抽象化したレイヤのログ
@@ -95,8 +95,8 @@ PANAセッション管理レイヤのログ
 ## momonga.sk_wrapper_logger
 Wi-SUNモジュールとの通信ログ
 
-## momonga.momonga_async.logger
-`AsyncMomonga`のログ。名前は`momonga.momonga_async`
+## momonga.async_logger
+`AsyncMomonga`のログ
 
 ## Logging Example
 ```python3
@@ -358,7 +358,9 @@ asyncio.run(main())
 ```
 
 # API
-## momonga.Momonga(rbid: str, pwd: str, dev: str, baudrate: int = 115200, reset_dev: bool = True, reopen_delays: Iterable[float] | Callable[[], Iterable[float]] | None = None, scan_retries: int = 3, join_retries: int = 3, sksendto_sec: int = 2)
+メソッドが返す日時は、すべて日本時間で、タイムゾーンの付かない`datetime`である。
+
+## momonga.Momonga(rbid: str, pwd: str, dev: str, baudrate: int = 115200, reset_dev: bool = True, reopen_delays: Iterable[float] | Callable[[], Iterable[float]] | None = None, scan_retries: int = 3, join_retries: int = 3, *, require_encryption: bool = False)
 Momongaクラスのインスタンス化。
 ### Arguments
 - rbid: BルートID
@@ -369,7 +371,7 @@ Momongaクラスのインスタンス化。
 - reopen_delays: `MomongaNeedToReopen` 発生時に再接続を試みるまでの待機秒数の列。`None` の場合は自動再接続しない。再接続が必要になるたびに列の先頭から使われる。再接続に失敗したときは次の待機秒数に進み、使い切ると`MomongaNeedToReopen`を送出する。負の値は、その順番が来たときに`MomongaValueError`になる。働くのはリクエストのあいだだけで、`momonga.open()`と通知の読み取りは対象外。`momonga.open()`の失敗は再接続されずにそのまま送出されるので、無人運転では呼び出し側で再試行すること。`MomongaConnectionFailure`のときは待ってから再試行する。待たずに繰り返しても、電波を使うだけで状況は変わらない。`MomongaNeedToReopen`は、多くの場合、つながったあとスマートメーターが数分間応答しなかったという意味なので、すぐに張り直してもよい。
 - scan_retries: PANのスキャンを繰り返す回数。1以上。使い切ると`MomongaSkScanFailure`を送出する
 - join_retries: PANAセッションの確立を試みる回数。1以上。1回あたり最大約40秒。使い切ると`MomongaSkJoinFailure`を送出する
-- sksendto_sec: パケット送信コマンド`SKSENDTO`の暗号化指定。1または2（デフォルト: 2）。PANAセッションがあるあいだは、どちらも暗号化して送信する。違いが出るのは、Wi-SUNモジュールがスマートメーターの暗号鍵を持っていないときで、`1`は送信せず、`2`は平文で送信する。平文での送信を確実に避けたいときに`1`を指定する。この説明はBP35A1のコマンドリファレンスによる。他のWi-SUNモジュールで`1`を使うときは、手元の機器で通信できることを確かめること
+- require_encryption: 暗号化できないときに送信しないかどうか（デフォルト: False）。PANAセッションがあるあいだは、どちらでも暗号化して送信する。違いが出るのは、Wi-SUNモジュールがスマートメーターの暗号鍵を持っていないときで、Trueなら送信せず、Falseなら平文で送信する。この説明はBP35A1のコマンドリファレンスによる。他のWi-SUNモジュールでTrueにするときは、手元の機器で通信できることを確かめること
 
 e.g.
 ```python3
@@ -501,7 +503,13 @@ with momonga.Momonga(rbid, pwd, dev) as mo:
 ### Arguments
 - Void
 ### Return Value
-- str: スマートメーターの設置場所。末尾の数字は場所番号で、0は番号が未設定であることを表す。設置者が独自に定義した値（0x80~0xFE）は`'user defined: 80'`のように16進数のコードで、将来のために予約された値は`'not implemented'`で返す
+- str: スマートメーターの設置場所。次のいずれか
+  - 場所の名前と場所番号。番号の0は、番号が未設定であることを表す。名前は`living room`、`dining room`、`kitchen`、`bathroom`、`toilet`、`washroom`、`hallway`、`room`、`stairs`、`entrance`、`storage room`、`garden/perimeter`、`garage`、`veranda`、`other`
+  - `'location not set'`: 未設定
+  - `'location not fixed'`: 場所が定まっていない
+  - `'location information: '`に続けて、位置情報の16バイトを表す16進数
+  - `'user defined: 80'`など: 設置者が独自に定義した値（0x80~0xFE）。末尾は16進数のコード
+  - `'not implemented'`: 将来のために予約された値。仕様で意味が定められたときは、その名前に変わる
 
 e.g.
 ```python3
@@ -598,7 +606,7 @@ Bルート識別番号を取得する。
 ### Arguments
 - Void
 ### Return Value
-- dict: {'manufacturer code': manufacturer_code, 'authentication id': authentication_id}
+- dict: `{'manufacturer code': bytes, 'authentication id': bytes}`
 
 ## momonga.get_one_minute_measured_cumulative_energy()
 1分毎の積算電力量計測値を取得する。
@@ -808,7 +816,7 @@ with momonga.Momonga(rbid, pwd, dev) as mo:
 ### Arguments
 - properties: EchonetPropertyCodeの集合
 ### Return Value
-- dict: EchonetPropertyCodeと結果
+- dict: EchonetPropertyCodeと結果。結果の形は、対応する`get_`で始まるメソッドの戻り値と同じ
 
 e.g.
 ```python3
@@ -839,7 +847,7 @@ with momonga.Momonga(rbid, pwd, dev) as mo:
 
 失われたセッションに対して呼ぶと`MomongaNeedToReopen`を送出する。`reopen_delays`が働くのはリクエストだけで、通知を読むだけでは再接続しない。`momonga.reopen()`を呼ぶか、何かリクエストを発行すること。
 
-`Notification`（`momonga.Momonga.Notification`）は`TypedDict`で、キーは`'esv'`（`EchonetServiceCode`）と`'properties'`（EPCと値の辞書）の2つ。実体は`dict`なので、そのまま添字で読める。
+`Notification`（`momonga.Momonga.Notification`）は`TypedDict`で、キーは`'esv'`（`EchonetServiceCode`）と`'properties'`（EPCと値の辞書）の2つ。実体は`dict`なので、そのまま添字で読める。値の形は`request_to_get()`と同じで、値のない通知では`None`になる。`EchonetPropertyCode`にないEPCは、キーが`int`、値が`bytes`になる。読めなかった値も`bytes`のまま入る。
 
 ```python3
 {'esv': momonga.EchonetServiceCode.inf,
@@ -895,7 +903,7 @@ async with momonga.AsyncMomonga(rbid, pwd, dev,
 
 `get_notification()`と`notifications()`はこの制限を受けない。1秒以下の単位で読み取りを区切っているため、キャンセルしても次の読み取りはすぐ始められる。読み取り済みの通知は次の呼び出しに引き継がれる。読み取りを同時に走らせた場合など、引き継がれる通知が複数になることもある。誰も読み出さないまま32件を超えると古いものから捨てられ、警告がログに出る。
 
-## momonga.AsyncMomonga(rbid: str, pwd: str, dev: str, baudrate: int = 115200, reset_dev: bool = True, reopen_delays: Iterable[float] | Callable[[], Iterable[float]] | None = None, max_workers: int = 4, scan_retries: int = 3, join_retries: int = 3, sksendto_sec: int = 2)
+## momonga.AsyncMomonga(rbid: str, pwd: str, dev: str, baudrate: int = 115200, reset_dev: bool = True, reopen_delays: Iterable[float] | Callable[[], Iterable[float]] | None = None, max_workers: int = 4, scan_retries: int = 3, join_retries: int = 3, *, require_encryption: bool = False)
 AsyncMomongaクラスのインスタンス化。`max_workers`以外の引数は`Momonga`と同じ。
 ### Arguments
 - max_workers: 汎用プールのワーカー数。通知の読み取りとセッションの開閉は専用スレッドで動くのでこの数には含まれない。リクエストは内部で直列化されるため増やしても速くはならない。既定値は4（実行中のリクエスト1本と、放棄されたリクエストのための予備3本）
@@ -935,7 +943,11 @@ async def main():
 `Momonga`の全メソッドに対応する`async`版が定義されている。`await mo.メソッド名()`の形式で呼び出せる。
 
 # Compatibility
-v1.0.0から、このREADMEに書いてある名前、引数、戻り値、例外は、バージョン番号の1つ目が変わるまで互換性を保つ。ログや例外の文面と、ここに書いていない名前は対象外。時間と回数の既定値は、番号の2つ目が上がるときに変わることがある。なくすものは、先に`DeprecationWarning`で知らせる。
+v1.0.0から、このREADMEにある名前、引数、戻り値、例外は、バージョン番号の1つ目が変わるまで互換性を保つ。
+
+- 番号の2つ目が上がるときは、名前、引数、辞書のキー、例外のクラスが加わることがある。時間と回数の既定値が変わることと、サポートの終わったPythonへの対応をやめることもある。
+- 番号の3つ目が上がるときは、誤りの訂正によって結果が変わることがある。
+- ログや例外の文面、内部の仕組み、このREADMEにない名前は対象外。
 
 約束の全文は[Development](https://github.com/nbtk/momonga/blob/main/docs/development.md)にある。
 

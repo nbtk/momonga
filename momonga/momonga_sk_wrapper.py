@@ -106,7 +106,7 @@ _SHORTEST_SECRET = 4
 # what SKSENDTO does where it has no key for the destination: 1 sends nothing,
 # 2 sends in the clear. Both encrypt where it has one. 0 never encrypts, and a
 # meter has no use for it
-_SKSENDTO_SECS = (1, 2)
+SKSENDTO_SEC_ENCRYPTED = 1
 DEFAULT_SKSENDTO_SEC = 2
 
 # SKSCAN's window doubles with each step of DURATION, so widening it without
@@ -168,8 +168,6 @@ class MomongaSkWrapper:
                  baudrate: int = 115200,
                  sksendto_sec: int = DEFAULT_SKSENDTO_SEC,
                  ) -> None:
-        if sksendto_sec not in _SKSENDTO_SECS:
-            raise MomongaValueError('sksendto_sec must be 1 or 2, not %s' % sksendto_sec)
         self.dev = dev
         self.baudrate = baudrate
         self.sksendto_sec = sksendto_sec
