@@ -84,7 +84,7 @@ class _Rig:
         self.hold.set()
         for t in self.timers:
             t.cancel()
-        for e in (self.amo._executor, self.amo._notif_executor, self.amo._life_executor):
+        for e in (self.amo._executor, self.amo._notif_executor, self.amo._life_executor, self.amo._close_executor):
             e.shutdown(wait=False)
 
     def _block_first(self, owner, name, count):

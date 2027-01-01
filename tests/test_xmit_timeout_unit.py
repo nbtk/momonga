@@ -313,7 +313,7 @@ class TestThereIsNoLongerAValueThatMeansNoCeiling(TimeBoxedTestCase):
         amo = momonga.AsyncMomonga('id', 'pw', '/dev/ttyUSB0')
         self.addCleanup(lambda: [ex.shutdown(wait=False) for ex in
                                  (amo._executor, amo._notif_executor,
-                                  amo._life_executor)])
+                                  amo._life_executor, amo._close_executor)])
 
         with self.assertRaises(momonga.MomongaValueError):
             amo.xmit_timeout = None

@@ -408,7 +408,7 @@ class TestShutdownIsNotBlockedByAbandonedRequests(TimeBoxedAsyncTestCase):
             hold.set()
         self.assertTrue(closed.is_set())
 
-    async def test_lifecycle_runs_on_its_own_thread(self):
+    async def test_close_runs_on_its_own_thread(self):
         amo, _sm = _make_amo()
         names = []
         amo._sync.close = lambda: names.append(threading.current_thread().name)
@@ -416,7 +416,8 @@ class TestShutdownIsNotBlockedByAbandonedRequests(TimeBoxedAsyncTestCase):
         amo._executor.shutdown(wait=False)
         amo._notif_executor.shutdown(wait=False)
         amo._life_executor.shutdown(wait=False)
-        self.assertTrue(names[0].startswith('momonga-life'), names[0])
+        amo._close_executor.shutdown(wait=False)
+        self.assertTrue(names[0].startswith('momonga-close'), names[0])
 
 
 class TestAnAbandonedCallCannotBlockTheNextOne(TimeBoxedAsyncTestCase):

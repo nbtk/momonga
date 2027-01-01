@@ -34,7 +34,7 @@ class _Module(MomongaSkWrapper):
     """A wrapper whose module answers instantly, and says what it was asked."""
 
     def __init__(self, answer_after=0.0):
-        self._cmd_lock = threading.Lock()
+        super().__init__('/dev/ttyUSB0')
         self._answer_after = answer_after
         self.asked = []
 

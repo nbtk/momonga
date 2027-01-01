@@ -1,6 +1,8 @@
 import datetime
 import builtins
+import collections
 import contextlib
+import itertools
 import logging
 import math
 import queue
@@ -9,7 +11,7 @@ import time
 
 from collections.abc import Callable, Generator, Iterable, Iterator
 from types import TracebackType
-from typing import TypedDict, Any, NoReturn, Self, TypeVar
+from typing import TypedDict, Any, Self, TypeVar
 
 from .momonga_echonet_data import (EchonetProperty,
                                    EchonetPropertyWithData,
@@ -41,6 +43,10 @@ _Parsed = TypeVar('_Parsed')
 logger = logging.getLogger(__name__)
 
 _INFC_RES_XMIT_LIMIT = 15
+# INFCs that may wait for their answer at once, and notifications kept for
+# somebody to read. A meter sends a few of either in an hour
+_INFC_LIMIT = 32
+_NOTIFICATION_LIMIT = 1000
 
 # the least the meter has to be given before it may be asked again, from the
 # application interface specification 1.10, table 2-5: more for several
@@ -70,11 +76,18 @@ class _ReplayableIterator:
     def __init__(self, source: Iterable[float]) -> None:
         self._source = source
         self._seen: list[float] = []
+        self._lock = threading.Lock()
 
     def __iter__(self) -> Iterator[float]:
-        yield from self._seen
-        for delay in self._source:
-            self._seen.append(delay)
+        source = iter(self._source)
+        for i in itertools.count():
+            with self._lock:  # two requests may be recovering at once
+                if i == len(self._seen):
+                    try:
+                        self._seen.append(next(source))
+                    except StopIteration:
+                        return
+                delay = self._seen[i]
             yield delay
 
 
@@ -137,17 +150,25 @@ class Momonga:
         # a history is two requests, one to say which and one to read it, and
         # nobody else's choice may come between them
         self._history_lock = threading.RLock()
+        # one thread at a time opens or reopens. close() does not wait for it
         self._reopen_lock = threading.RLock()
         # set while nobody is rebuilding the session, nor waiting to try again
         self._reopen_done: threading.Event = threading.Event()
         self._reopen_done.set()
         self._rebuilders = 0
         self._rebuilders_lock = threading.Lock()
-        # the caller is done with the session, so nothing may bring it back
-        self._close_requested: threading.Event = threading.Event()
+        # close() sets this one and puts another in its place, and whatever opens
+        # or waits for a session holds on to the one it started with. A flag that
+        # the next open() lowered would let what close() had ended carry on
+        self._closed: threading.Event = threading.Event()
         # a reopen failed, which is not the same as never having been open
         self._session_lost = False
         self._local: threading.local = threading.local()
+
+        self._infc_pending: collections.deque[
+            tuple[bytes, float, MomongaSessionManager]] = collections.deque()
+        self._infc_lock = threading.Lock()
+        self._infc_answering = False
         self._rbid: str = rbid
         self._pwd: str = pwd
         self._dev: str = dev
@@ -166,18 +187,18 @@ class Momonga:
     def _init_energy_unit(self) -> None:
         logger.debug('Initializing the energy unit and coefficient.')
         self.energy_unit = self.get_unit_for_cumulative_energy()
-        time.sleep(self.internal_xmit_interval)
+        self._pause(self.internal_xmit_interval)
         try:
             self.energy_coefficient = self.get_coefficient_for_cumulative_energy()
         except MomongaResponseNotPossible as e:  # due to the property 0xD3 is optional.
             # the meter says the same when it has one and cannot give it just
             # now, and every reading would be out by that factor from then on
-            time.sleep(self.internal_xmit_interval)
+            self._pause(self.internal_xmit_interval)
             if self._has_coefficient():
                 raise MomongaNeedToReopen('The smart meter has a coefficient for its cumulative'
                                           ' energy but did not give it.') from e
             self.energy_coefficient = 1
-        time.sleep(self.internal_xmit_interval)
+        self._pause(self.internal_xmit_interval)
 
     def _has_coefficient(self) -> bool:
         try:
@@ -277,17 +298,52 @@ class Momonga:
         seoj = frame.data[ECHONET_SEOJ_SLICE] if len(frame.data) >= 7 else b''
         esv = frame.data[ECHONET_ESV_OFFSET] if len(frame.data) > 10 else -1
         if esv == EchonetServiceCode.infc and seoj in (SMART_METER_EOJ, _NODE_PROFILE_EOJ):
-            # not from this thread: the module's answer to the reply comes
-            # after events only this thread can deal with
-            threading.Thread(target=self._send_infc_res,
-                             args=(frame.data, self.session_manager),
-                             name='momonga-infc-res', daemon=True).start()
+            self._answer_infc(frame.data)
         if seoj != SMART_METER_EOJ:
             return
         if esv in (EchonetServiceCode.inf, EchonetServiceCode.infc):
-            self.session_manager.notif_q.put(frame)
+            self._keep_notification(frame)
         else:
             self.session_manager.recv_q.put(frame)
+
+    def _keep_notification(self, frame: SkParsedRxUdp) -> None:
+        notif_q = self.session_manager.notif_q
+        if notif_q.qsize() >= _NOTIFICATION_LIMIT:
+            try:
+                notif_q.get_nowait()
+                logger.warning('Dropping the oldest of %d notifications. Nobody is reading them.',
+                               _NOTIFICATION_LIMIT)
+            except queue.Empty:
+                pass
+        notif_q.put(frame)
+
+    def _answer_infc(self, data: bytes) -> None:
+        """Have an INFC answered by a thread that does nothing else.
+
+        Not by this one: the module's answer to the reply comes after events only
+        the receiver can deal with. One thread sends them all, so that a request
+        never has more than one reply ahead of it.
+        """
+        with self._infc_lock:
+            if len(self._infc_pending) >= _INFC_LIMIT:
+                self._infc_pending.popleft()
+                logger.warning('Too many INFCs are waiting for an answer. Leaving the oldest without one.')
+            self._infc_pending.append((data, time.monotonic() + _INFC_RES_XMIT_LIMIT,
+                                       self.session_manager))
+            if self._infc_answering:
+                return
+            threading.Thread(target=self._answer_pending_infcs,
+                             name='momonga-infc-res', daemon=True).start()
+            self._infc_answering = True
+
+    def _answer_pending_infcs(self) -> None:
+        while True:
+            with self._infc_lock:
+                if not self._infc_pending:
+                    self._infc_answering = False
+                    return
+                data, deadline, session_manager = self._infc_pending.popleft()
+            self._send_infc_res(data, session_manager, max(0.0, deadline - time.monotonic()))
 
     def open(self) -> Self:
         """Scan for the PAN and establish the PANA session.
@@ -298,8 +354,20 @@ class Momonga:
         if one did but the session never came up. scan_retries and join_retries
         raise both the time and the number of chances.
         """
+        with self._until_closed():
+            had_to_wait = not self._reopen_lock.acquire(blocking=False)
+            if had_to_wait:
+                self._reopen_lock.acquire()
+            try:
+                if not (had_to_wait and self.is_open):
+                    self._raise_if_closed()
+                    self._open_locked()
+            finally:
+                self._reopen_lock.release()
+        return self
+
+    def _open_locked(self) -> None:
         if not self._is_rebuilding():
-            self._close_requested.clear()
             self._session_lost = False
         logger.info('Opening Momonga.')
         if self.is_open:
@@ -308,29 +376,30 @@ class Momonga:
             self.session_manager.close()
         self.lqi = None
         self.rssi = None
-        self.session_manager.on_meter_frame = self._route_meter_frame
-        self.session_manager.open()
+        session_manager = self.session_manager
+        session_manager.on_meter_frame = self._route_meter_frame
+        session_manager.should_stop = self._local.closed.is_set
+        session_manager.open()
         try:
-            time.sleep(self.internal_xmit_interval)
-            self.is_open = True
-            self._raise_if_close_requested()
+            self._pause(self.internal_xmit_interval)
             self._local.opening = True
             try:
                 self._init_energy_unit()
             finally:
                 self._local.opening = False
-            self._raise_if_close_requested()
+            # only now: a reading taken before the unit is known would be wrong
+            self.is_open = True
+            self._raise_if_closed()
         except BaseException:  # an interrupt must not leave the session up either
             self.is_open = False
             try:
-                self.session_manager.close()
+                session_manager.close()
             except Exception as e:
                 logger.warning('Failed to close the session that could not be opened. %s: %s',
                                type(e).__name__, e)
             raise
         self._session_lost = False
         logger.info('Momonga is open.')
-        return self
 
     def close(self) -> None:
         """End the PANA session and let the device go.
@@ -339,7 +408,8 @@ class Momonga:
         waiting to rebuild the session gives up rather than bring it back.
         """
         if not self._is_rebuilding():
-            self._close_requested.set()
+            closed, self._closed = self._closed, threading.Event()
+            closed.set()
             self._session_lost = False
         logger.info('Closing Momonga.')
         self.is_open = False
@@ -358,18 +428,17 @@ class Momonga:
         rather than failing. A second call from another thread waits for the
         first and is content with the session that one built.
         """
-        if not self._reopen_lock.acquire(blocking=False):
-            self._reopen_lock.acquire()
-            if self.is_open:
+        with self._until_closed():
+            had_to_wait = not self._reopen_lock.acquire(blocking=False)
+            if had_to_wait:
+                self._reopen_lock.acquire()
+            try:
+                if not (had_to_wait and self.is_open):
+                    self._raise_if_closed()
+                    with self._rebuilding():
+                        self._reopen_locked()
+            finally:
                 self._reopen_lock.release()
-                return
-        try:
-            if not getattr(self._local, 'recovering', False):
-                self._close_requested.clear()
-            with self._rebuilding():
-                self._reopen_locked()
-        finally:
-            self._reopen_lock.release()
 
     def _reopen_locked(self) -> None:
         logger.info('Reopening Momonga session.')
@@ -381,10 +450,9 @@ class Momonga:
                 logger.debug('Error closing Momonga during reopen (ignored)', exc_info=True)
 
             self.session_manager = self._new_session_manager()
-            self._raise_if_close_requested()
             self.open()
         except BaseException:
-            self._session_lost = not self._close_requested.is_set()
+            self._session_lost = not self._local.closed.is_set()
             raise
         finally:
             self._local.reopening = False
@@ -403,15 +471,42 @@ class Momonga:
                 if not self._rebuilders:
                     self._reopen_done.set()
 
+    @contextlib.contextmanager
+    def _until_closed(self) -> Generator[None, None, None]:
+        """Do something for the session as it is now, and not for a later one.
+
+        From here on this thread answers to the close() that comes next, however
+        many times Momonga is opened again after that.
+        """
+        outer = getattr(self._local, 'closed', None)
+        self._local.closed = self._closed if outer is None else outer
+        try:
+            yield
+        finally:
+            self._local.closed = outer
+
     def _closed_during(self, delay: float) -> bool:
         """Wait out a delay, or less if the caller closes Momonga meanwhile."""
-        return self._close_requested.wait(delay)
+        closed: threading.Event = self._local.closed
+        give_up_at = time.monotonic() + delay
+        # in slices, as Ctrl-C does not get through to a longer wait on Windows
+        while (left := give_up_at - time.monotonic()) > 1:
+            if closed.wait(min(left, 1)):
+                return True
+        return closed.wait(max(0.0, left))
+
+    def _pause(self, seconds: int | float) -> None:
+        if self._closed_during(seconds):
+            self._raise_if_closed()
 
     def _is_rebuilding(self) -> bool:
         return getattr(self._local, 'reopening', False)
 
-    def _raise_if_close_requested(self) -> None:
-        if self._close_requested.is_set():
+    def _is_opening(self) -> bool:
+        return getattr(self._local, 'opening', False)
+
+    def _raise_if_closed(self) -> None:
+        if self._local.closed.is_set():
             raise MomongaSkCommandCancelled('Momonga was closed while the session was being opened.')
 
     @staticmethod
@@ -432,7 +527,9 @@ class Momonga:
     def _reopen_in_progress(self) -> bool:
         return not self._reopen_done.is_set() and not self._is_rebuilding()
 
-    def _raise_not_open(self) -> NoReturn:
+    def _raise_if_not_open(self) -> None:
+        if self.is_open:  # a rebuild was finished since the caller looked
+            return
         if self._session_lost:
             raise MomongaNeedToReopen('The Momonga session was lost and could not be rebuilt.'
                                       ' Close Momonga and open it again.')
@@ -463,12 +560,9 @@ class Momonga:
         deadline = None if timeout is None else time.monotonic() + timeout
 
         if not self.is_open:
-            if not self._reopen_in_progress():
-                self._raise_not_open()
             if not self._reopen_done.wait(timeout=self._remaining(deadline)):
                 return None
-            if not self.is_open:
-                self._raise_not_open()
+            self._raise_if_not_open()
 
         session_manager = self.session_manager
         session_manager.raise_if_receiver_died()
@@ -553,6 +647,7 @@ class Momonga:
     def _send_infc_res(self,
                        infc_data: bytes,
                        session_manager: MomongaSessionManager,
+                       timeout: int | float = _INFC_RES_XMIT_LIMIT,
                        ) -> None:
         reply_as = _REPLY_AS.get(infc_data[ECHONET_DEOJ_SLICE])
         if (reply_as is None or len(infc_data) < 12
@@ -575,7 +670,7 @@ class Momonga:
             props += b'\x00'               # PDC = 0, no EDT in response
         payload = header + opc.to_bytes(1, 'big') + props
         try:
-            session_manager.xmitter(payload, timeout=_INFC_RES_XMIT_LIMIT)
+            session_manager.xmitter(payload, timeout=timeout)
         except Exception:
             logger.warning('Failed to send INFC_Res.', exc_info=True)
 
@@ -706,10 +801,10 @@ class Momonga:
                  req_properties: list[EchonetPropertyWithData] | list[EchonetProperty],
                  ) -> list[EchonetPropertyWithData]:
         logger.debug('Checking if Momonga is open: is_open=%s', self.is_open)
-        if not self.is_open:
+        if not self.is_open and not self._is_opening():
             if self._reopen_in_progress():
                 raise MomongaNeedToReopen('A reopen of the Momonga session is in progress.')
-            self._raise_not_open()
+            self._raise_if_not_open()
 
         with self._request_lock:
             return self._request_locked(esv, req_properties)
@@ -810,12 +905,7 @@ class Momonga:
         with self._reopen_lock:
             if self.is_open and self.session_manager is not failed_session_manager:
                 return
-            self._raise_if_close_requested()
-            self._local.recovering = True
-            try:
-                self.reopen()
-            finally:
-                self._local.recovering = False
+            self.reopen()
 
     @staticmethod
     def _as_reopen_error(err: Exception) -> MomongaNeedToReopen:
@@ -828,9 +918,17 @@ class Momonga:
                                req_properties: list[EchonetPropertyWithData] | list[EchonetProperty],
                                ) -> list[EchonetPropertyWithData]:
         if (self.reopen_delays is None or self._is_rebuilding()
-                or getattr(self._local, 'opening', False)):
+                or self._is_opening()):
             return self._request(esv, req_properties)
 
+        with self._until_closed():
+            return self._request_or_recover(esv, req_properties, self.reopen_delays)
+
+    def _request_or_recover(self,
+                            esv: EchonetServiceCode,
+                            req_properties: list[EchonetPropertyWithData] | list[EchonetProperty],
+                            reopen_delays: Iterable[float] | Callable[[], Iterable[float]],
+                            ) -> list[EchonetPropertyWithData]:
         failed_session_manager = self._session_in_use()
         try:
             return self._request(esv, req_properties)
@@ -839,7 +937,7 @@ class Momonga:
             logger.warning('Session needs reopen, attempting recovery.')
 
         with self._rebuilding():
-            return self._recover(esv, req_properties, self.reopen_delays,
+            return self._recover(esv, req_properties, reopen_delays,
                                  failed_session_manager, last_error)
 
     def _recover(self,

@@ -69,6 +69,9 @@ class AsyncMomonga:
                                                   thread_name_prefix='momonga-notif')
         self._life_executor = ThreadPoolExecutor(max_workers=_RESERVED_WORKERS,
                                                  thread_name_prefix='momonga-life')
+        # of its own: what it has to end may be what fills the one above
+        self._close_executor = ThreadPoolExecutor(max_workers=_RESERVED_WORKERS,
+                                                  thread_name_prefix='momonga-close')
 
     def _run(self,
              fn: Callable[..., _Result],
@@ -191,7 +194,7 @@ class AsyncMomonga:
         except asyncio.CancelledError:
             # __aexit__ is not called for a block that was never entered, and the
             # thread opening the session would go on to leave it open
-            await asyncio.shield(self._run(self._close_quietly, executor=self._life_executor))
+            await asyncio.shield(self._run(self._close_quietly, executor=self._close_executor))
             raise
         return self
 
@@ -208,7 +211,7 @@ class AsyncMomonga:
                         exc_tb: TracebackType | None) -> None:
         try:
             try:
-                await self._run(self._sync.close, executor=self._life_executor)
+                await self.close()
             except Exception:
                 if exc_val is None:
                     raise
@@ -219,13 +222,20 @@ class AsyncMomonga:
             self._executor.shutdown(wait=False)
             self._notif_executor.shutdown(wait=False)
             self._life_executor.shutdown(wait=False)
+            self._close_executor.shutdown(wait=False)
 
     async def open(self) -> Self:
         await self._run(self._sync.open, executor=self._life_executor)
         return self
 
     async def close(self) -> None:
-        await self._run(self._sync.close, executor=self._life_executor)
+        closing = self._run(self._sync.close, executor=self._close_executor)
+        try:
+            await asyncio.shield(closing)
+        except asyncio.CancelledError:
+            # it goes on without us. Say that whatever it raises has been seen
+            closing.add_done_callback(lambda done: done.cancelled() or done.exception())
+            raise
 
     async def reopen(self) -> None:
         await self._run(self._sync.reopen, executor=self._life_executor)
@@ -233,13 +243,15 @@ class AsyncMomonga:
     async def get_notification(self,
                                timeout: int | float | None = None,
                                ) -> Momonga.Notification | None:
-        while self._orphaned:
-            held, session = self._orphaned.popleft()
-            if self._sync.is_open and self._sync.session_manager is session:
-                return held
-
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
+            # every time round: a read that was given up on may be taking the
+            # notification this one is waiting for
+            while self._orphaned:
+                held, session = self._orphaned.popleft()
+                if self._sync.is_open and self._sync.session_manager is session:
+                    return held
+
             poll: int | float = _NOTIFICATION_POLL
             if deadline is not None:
                 poll = min(poll, max(0.0, deadline - time.monotonic()))

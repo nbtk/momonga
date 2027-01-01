@@ -86,8 +86,7 @@ class TestTheWholeSendIsBounded(TimeBoxedTestCase):
 
     def _elapsed(self, mo, sm):
         started = time.monotonic()
-        with patch('momonga.momonga._INFC_RES_XMIT_LIMIT', 0.3):
-            mo._send_infc_res(_infc_frame().data, sm)
+        mo._send_infc_res(_infc_frame().data, sm, timeout=0.3)
         return time.monotonic() - started
 
     def test_a_module_that_never_answers_does_not_hold_the_reply(self):
@@ -272,9 +271,8 @@ class TestASpentBudgetIsNotReportedAsALostSession(TimeBoxedTestCase):
         mo.session_manager = sm
 
         with _CaptureLogs() as logs, \
-             patch('momonga.momonga._INFC_RES_XMIT_LIMIT', 0.2), \
              self.assertLogs('momonga.momonga', 'WARNING'):
-            mo._send_infc_res(_infc_frame().data, sm)
+            mo._send_infc_res(_infc_frame().data, sm, timeout=0.2)
 
         self.assertEqual(logs.at('ERROR'), [])
 

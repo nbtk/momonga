@@ -58,7 +58,7 @@ class _Base(TimeBoxedTestCase):
         with patch('momonga.momonga.MomongaSessionManager', _FakeSessionManager), \
              patch.object(Momonga, '_init_energy_unit', lambda _self: None), \
              patch.object(Momonga, '_request', failing_request), \
-             patch('momonga.momonga.time.sleep', lambda _s: None), \
+             patch.object(Momonga, '_pause', lambda _self, _s: None), \
              patch.object(Momonga, '_closed_during', lambda _self, s: current.append(s)):
             mo = momonga.Momonga('', '', '/dev/ttyUSB0', reopen_delays=reopen_delays)
             mo.open()
@@ -138,7 +138,7 @@ class TestTheCallableIsNotMistakenForASchedule(_Base):
         from momonga.momonga_async import AsyncMomonga
         amo = AsyncMomonga('', '', '/dev/ttyUSB0', reopen_delays=_backoff)
         self.addCleanup(lambda: [ex.shutdown(wait=False) for ex in
-                                 (amo._executor, amo._notif_executor, amo._life_executor)])
+                                 (amo._executor, amo._notif_executor, amo._life_executor, amo._close_executor)])
 
         self.assertIs(amo._sync.reopen_delays, _backoff)
 

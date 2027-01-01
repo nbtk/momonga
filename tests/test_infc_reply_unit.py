@@ -11,11 +11,13 @@ import queue
 import threading
 import time
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
-from momonga.momonga import Momonga
+from momonga.momonga import _INFC_LIMIT, Momonga
+from momonga.momonga_device import BP35C2Strategy
 from momonga.momonga_echonet_enum import ECHONET_LITE_PORT
 from momonga.momonga_response import SkParsedRxUdp
+from momonga.momonga_session_manager import _STOP_RECEIVER, MomongaSessionManager
 from tests._timebox import TimeBoxedTestCase
 
 CONTROLLER, ANY_CONTROLLER = b'\x05\xff\x01', b'\x05\xff\x00'
@@ -91,6 +93,72 @@ class TestTheReply(_AReceivingMomonga):
         started = time.monotonic()
         self.mo._route_meter_frame(_infc())
         self.assertLess(time.monotonic() - started, 1)
+
+
+class TestManyAtOnce(_AReceivingMomonga):
+
+    def test_one_thread_answers_them_and_gives_up_the_oldest(self):
+        held, sending = threading.Event(), threading.Event()
+        self.addCleanup(held.set)
+        answered = []
+
+        def xmitter(payload, timeout=None):
+            sending.set()
+            held.wait(10)
+            answered.append((payload[2:4], timeout))
+
+        self.sm.xmitter = xmitter
+        before = threading.active_count()
+        self.mo._route_meter_frame(_infc())
+        self.assertTrue(sending.wait(5))
+        with self.assertLogs('momonga.momonga', 'WARNING') as logs:
+            for _ in range(_INFC_LIMIT + 3):
+                self.mo._route_meter_frame(_infc())
+        self.assertEqual(threading.active_count(), before + 1)
+        self.assertEqual(len(logs.output), 3)
+
+        held.set()
+        for _ in range(500):
+            if not self.mo._infc_answering:
+                break
+            time.sleep(0.01)
+        self.assertEqual(len(answered), 1 + _INFC_LIMIT)
+        self.assertTrue(all(0 < timeout <= 15 for _, timeout in answered))
+
+    def test_the_next_one_finds_a_thread_again(self):
+        for _ in range(3):
+            self.assertIsNotNone(self._answer_to(_infc()))
+            time.sleep(0.02)
+
+    def test_notifications_nobody_reads_do_not_pile_up_for_ever(self):
+        with patch('momonga.momonga._NOTIFICATION_LIMIT', 5), \
+             self.assertLogs('momonga.momonga', 'WARNING') as logs:
+            for i in range(7):
+                self.mo._route_meter_frame(_infc(properties=b'\x01\xe7\x04' + i.to_bytes(4, 'big')))
+        self.assertEqual(len(logs.output), 2)
+        self.assertEqual([self.mo.get_notification(timeout=0)['properties'][0xE7]
+                          for _ in range(5)], [2, 3, 4, 5, 6])
+
+
+class TestWhatTheModuleSaysOfTheReply(TimeBoxedTestCase):
+    """EVENT 21 does not say which datagram it is about, and a request took the
+    failure of a reply for its own: it paused and sent itself again."""
+
+    def _published(self, last_payload):
+        sm = MomongaSessionManager('', '', '/dev/ttyUSB0')
+        sm.skw = MagicMock()
+        sm.skw.device_strategy = BP35C2Strategy()
+        sm.skw.last_payload = last_payload
+        sm._pkt_sbsc_q.put('EVENT 21 FE80:0000:0000:0000:0000:0000:0000:0001 0 01')
+        sm._pkt_sbsc_q.put(_STOP_RECEIVER)
+        sm._receiver()
+        return sm.recv_q.qsize()
+
+    def test_it_is_not_passed_to_a_request(self):
+        header = b'\x10\x81\x00\x01' + CONTROLLER + METER
+        self.assertEqual(self._published(header + b'\x7a' + b'\x01\xe7\x00'), 0)
+        self.assertEqual(self._published(header + b'\x62' + b'\x01\xe7\x00'), 1)
+        self.assertEqual(self._published(None), 1)
 
 
 if __name__ == '__main__':

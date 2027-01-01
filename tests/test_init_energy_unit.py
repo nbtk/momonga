@@ -42,7 +42,7 @@ def _trace(mo, coefficient_supported, listed=False):
     with patch.object(mo, 'get_unit_for_cumulative_energy', unit), \
          patch.object(mo, 'get_properties_to_get_values', readable), \
          patch.object(mo, 'get_coefficient_for_cumulative_energy', coefficient), \
-         patch('momonga.momonga.time.sleep', lambda s: events.append('sleep %s' % s)):
+         patch.object(mo, '_pause', lambda s: events.append('sleep %s' % s)):
         getattr(mo, INIT)()
     return events
 

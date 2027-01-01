@@ -159,7 +159,7 @@ class TestTheAsyncWrapperKeepsItToo(TimeBoxedAsyncTestCase):
 
         await self._leave(amo, raising=momonga.MomongaNeedToReopen('gone'))
 
-        for executor in (amo._executor, amo._notif_executor, amo._life_executor):
+        for executor in (amo._executor, amo._notif_executor, amo._life_executor, amo._close_executor):
             self.assertTrue(executor._shutdown)
 
 

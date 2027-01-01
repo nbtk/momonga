@@ -20,6 +20,8 @@ Run:
 """
 import asyncio
 import logging
+import threading
+import time
 import unittest
 
 from unittest.mock import MagicMock
@@ -54,7 +56,7 @@ class _OrphanTestCase(TimeBoxedAsyncTestCase):
         self.amo = _amo()
         self.addCleanup(lambda: [ex.shutdown(wait=False) for ex in
                                  (self.amo._executor, self.amo._notif_executor,
-                                  self.amo._life_executor)])
+                                  self.amo._life_executor, self.amo._close_executor)])
 
     def _hand_over(self, *notifs):
         for notif in notifs:
@@ -146,6 +148,34 @@ class TestTwoReadersCancelledTogetherLoseNothing(_OrphanTestCase):
             got.append(notif['n'])
 
         self.assertEqual(got, [1, 2, 3, 4])
+
+
+class TestAReadAlreadyWaitingGetsWhatTheLastOneTook(TimeBoxedAsyncTestCase):
+
+    async def test_it_does_not_wait_for_the_next_one(self):
+        amo = AsyncMomonga('', '', '/dev/ttyUSB0')
+        self.addCleanup(lambda: [ex.shutdown(wait=False) for ex in (
+            amo._executor, amo._notif_executor, amo._life_executor, amo._close_executor)])
+        amo._sync.is_open = True
+        taken = threading.Event()
+        calls = []
+
+        def read(timeout):
+            calls.append(1)
+            if len(calls) == 1:             # the one that is given up on
+                taken.wait(5)
+                return {'esv': 0x73}
+            time.sleep(0.05)
+            return None
+
+        amo._sync.get_notification = read
+        with self.assertRaises(asyncio.TimeoutError):
+            await asyncio.wait_for(amo.get_notification(), 0.1)
+        waiting = asyncio.ensure_future(amo.get_notification())
+        await asyncio.sleep(0.1)
+        taken.set()
+
+        self.assertEqual(await asyncio.wait_for(waiting, 5), {'esv': 0x73})
 
 
 if __name__ == '__main__':

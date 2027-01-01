@@ -88,6 +88,16 @@ _BUF_CLEAR_LIMIT = 10
 # on the network can stall for seconds in the middle of one
 _PARTIAL_LINE_LIMIT = 30
 
+# what can only be the start of a line, whatever was there before it
+_LINE_STARTS = (b'EVENT ', b'ERXUDP ', b'OK', b'FAIL ')
+
+# lines kept for a command that is not there to read them. The next one throws
+# them away, but on a port that only listens there may never be a next one
+_IDLE_LINES_LIMIT = 1000
+
+# a credential shorter than this is as likely to be part of something else
+_SHORTEST_SECRET = 4
+
 # what SKSENDTO does where it has no key for the destination: 1 sends nothing,
 # 2 sends in the clear. Both encrypt where it has one. 0 never encrypts, and a
 # meter has no use for it
@@ -167,6 +177,27 @@ class MomongaSkWrapper:
         self._cancelled = False
         self._partial_line = b''
         self._partial_since = 0.0
+        self._secrets: set[str] = set()
+        # the last datagram handed to the module, which is the one an EVENT 21
+        # is about: the module reports before it takes another command
+        self.last_payload: bytes | None = None
+        # asked while opening, when there is no command for a close() to cancel
+        self.should_stop: Callable[[], bool] | None = None
+
+    def _mask(self, text: str) -> str:
+        """Keep credentials out of logs and messages.
+
+        By the command they follow, and by value too: an echo that lost a byte
+        does not name its command any more.
+        """
+        text = _mask_secrets(text)
+        for secret in self._secrets:
+            text = text.replace(secret, '****')
+        return text
+
+    def _keep_secret(self, value: str) -> None:
+        if len(value) >= _SHORTEST_SECRET:
+            self._secrets |= {value, str(value.encode())[2:-1]}
 
     @property
     def device_type(self) -> DeviceType:
@@ -192,19 +223,24 @@ class MomongaSkWrapper:
             self._ser = serial.serial_for_url(self.dev, self.baudrate, timeout=_SK_COMMAND_LIMIT)
 
         try:
-            try:
-                # to drop garbage data in the buffer.
-                self._clear_buf()
+            if self.should_stop is not None and self.should_stop():
+                raise MomongaSkCommandCancelled('The port was closed while it was being opened.')
 
-                # to check udp payloads returned from the wi-sun module are in ascii format.
-                if self._exec_ropt() != 1:
+            # to drop garbage data in the buffer.
+            self._clear_buf()
+
+            # to check udp payloads returned from the wi-sun module are in ascii format.
+            try:
+                output_mode = self._exec_ropt()
+            except MomongaSkCommandUnsupported:
+                logger.info('The ROPT command is unsupported on this hardware. Assuming ASCII output mode.')
+            else:
+                if output_mode != 1:
                     logger.warning("Executing the 'WOPT 01\\r' command to make the Wi-SUN module return UDP payloads "
                                     "in ASCII format. Note: the WOPT command can only be executed a limited number of times. "
                                     "This configuration is saved in the Wi-SUN module, so this log message should "
                                     "no longer appear.")
                     self._exec_wopt(1)  # to make the wi-sun module return udp payloads in ascii format.
-            except MomongaSkCommandUnsupported:
-                logger.info('The ROPT command is unsupported on this hardware. Assuming ASCII output mode.')
 
             for q in list(self.subscribers.values()):
                 while not q.empty():
@@ -318,9 +354,8 @@ class MomongaSkWrapper:
             data_bytes = self._port_or_raise.readline()
         data_bytes = self._join_partial_line(data_bytes)
         if data_bytes != b'':
-            logger.debug('<<< %s', _mask_secrets(str(data_bytes)))
-        line = data_bytes.decode(errors='replace').split('\r\n')[0]
-        return line
+            logger.debug('<<< %s', self._mask(str(data_bytes)))
+        return data_bytes.decode(errors='replace').split('\r\n')[0].strip('\r\n')
 
     def _join_partial_line(self, data: bytes) -> bytes:
         """Hold back a line whose end has not arrived yet.
@@ -328,12 +363,17 @@ class MomongaSkWrapper:
         readline() gives up after the read timeout and returns what it has. Two
         halves published as two lines mean nothing to whoever waits for them: an
         OK that came as O and K leaves its command waiting for the full limit.
+
+        A lost byte looks the same as a late one, so what came before is given
+        up as soon as a line can be seen to start afresh, and a line whose last
+        byte is the one missing counts as finished.
         """
-        if self._partial_line and time.monotonic() - self._partial_since > _PARTIAL_LINE_LIMIT:
+        if self._partial_line and (data.startswith(_LINE_STARTS)
+                                   or time.monotonic() - self._partial_since > _PARTIAL_LINE_LIMIT):
             logger.warning('Discarding %d bytes of a line that was never finished.',
                            len(self._partial_line))
             self._partial_line = b''
-        if data.endswith(b'\n'):
+        if data.endswith((b'\n', b'\r')):
             line, self._partial_line = self._partial_line + data, b''
             return line
         if data:
@@ -352,6 +392,7 @@ class MomongaSkWrapper:
                 line = self._readline()
                 if line == '':
                     continue
+                self._drop_idle_lines()
                 for q in list(self.subscribers.values()):
                     q.put(line)  # will dispatch the line to each subscriber
         except Exception as e:
@@ -365,6 +406,14 @@ class MomongaSkWrapper:
 
         logger.debug('The received packet publisher has been stopped.')
 
+    def _drop_idle_lines(self) -> None:
+        q = self.subscribers['cmd_exec_q']
+        try:
+            while q.qsize() >= _IDLE_LINES_LIMIT:
+                q.get_nowait()
+        except queue.Empty:  # a command started and threw them away itself
+            pass
+
     def _writeline(self,
                    line: str,
                    payload: bytes | None = None,
@@ -375,7 +424,7 @@ class MomongaSkWrapper:
             data_bytes = (line + '\r\n').encode()
         with _port('could not write to %s' % self.dev):
             self._port_or_raise.write(data_bytes)
-            logger.debug('>>> %s', _mask_secrets(str(data_bytes)))
+            logger.debug('>>> %s', self._mask(str(data_bytes)))
             self._port_or_raise.flush()
 
     def cancel_commands(self) -> None:
@@ -396,7 +445,7 @@ class MomongaSkWrapper:
                      deadline: float | None = None,
                      should_stop: Callable[[], bool] | None = None,
                      ) -> list[str]:
-        masked = _mask_secrets(' '.join(command))
+        masked = self._mask(' '.join(command))
         if deadline is not None:
             lock_timeout = deadline - time.monotonic()
             if lock_timeout <= 0:
@@ -461,6 +510,8 @@ class MomongaSkWrapper:
         self._raise_if_publisher_died()
         self._raise_if_cancelled()
 
+        if payload is not None:
+            self.last_payload = payload
         self._writeline(line, payload)
 
         deadline = None if timeout is None else time.monotonic() + timeout
@@ -476,17 +527,17 @@ class MomongaSkWrapper:
                                               ' Close Momonga and open it again.')
                 if isinstance(r, _CommandsCancelled):
                     raise MomongaSkCommandCancelled('The command was cancelled: %s'
-                                                    % (_mask_secrets(line)))
+                                                    % (self._mask(line)))
             except queue.Empty:
                 self._raise_if_publisher_died()
                 raise MomongaNeedToReopen('The module did not respond to a command.'
-                                          ' Close Momonga and open it again: %s' % (_mask_secrets(line))) from None
+                                          ' Close Momonga and open it again: %s' % (self._mask(line))) from None
 
             if r.startswith('ERXUDP'):
                 continue
 
             if r[:4] == 'FAIL':
-                self._raise_fail_response(_mask_secrets(line), r)
+                self._raise_fail_response(self._mask(line), self._mask(r))
             else:
                 res.append(r)
                 matched = False
@@ -596,11 +647,13 @@ class MomongaSkWrapper:
     def sksetrbid(self,
                   rbid: str,
                   ) -> None:
+        self._keep_secret(rbid)
         self.exec_command(['SKSETRBID', rbid])
 
     def sksetpwd(self,
                  pwd: str,
                  ) -> None:
+        self._keep_secret(pwd)
         self.exec_command(['SKSETPWD', '%X' % len(pwd), pwd])
 
     def skscan(self,

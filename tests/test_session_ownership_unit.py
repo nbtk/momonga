@@ -15,6 +15,8 @@ import time
 import unittest
 from unittest.mock import patch
 
+import serial
+
 import momonga
 from momonga import AsyncMomonga, Momonga
 from momonga.momonga_exception import (MomongaNeedToReopen, MomongaRuntimeError,
@@ -180,7 +182,7 @@ class TestACloseThatLandsBetweenTwoSteps(_WithAModule, TimeBoxedTestCase):
 
         def open_then_close():
             real()
-            mo._close_requested.set()
+            mo._closed.set()
 
         with patch.object(mo.session_manager, 'open', open_then_close):
             with self.assertRaises(MomongaSkCommandCancelled):
@@ -192,10 +194,192 @@ class TestACloseThatLandsBetweenTwoSteps(_WithAModule, TimeBoxedTestCase):
     def test_after_the_last_question_of_the_opening(self):
         module = self._module()
         mo = self._momonga(module)
-        with patch.object(mo, '_init_energy_unit', mo._close_requested.set):
+        with patch.object(mo, '_init_energy_unit', mo._closed.set):
             with self.assertRaises(MomongaSkCommandCancelled):
                 mo.open()
         _until(lambda: module.connected == 0)
+
+
+class TestTheLastWordIsTheLastCall(_WithAModule, TimeBoxedTestCase):
+    """What close() has ended stays ended when Momonga is opened again at once.
+
+    The thread it ended is still on its way out then, and used to take the new
+    session for its own - to close it, or to build another over it."""
+
+    def _works(self, module, mo):
+        self.assertTrue(mo.is_open)
+        self.assertEqual(mo.get_instantaneous_power(), 500)
+        self.assertEqual(module.connected, 1)
+
+    def test_over_an_open_in_its_pause(self):
+        module = self._module()
+        mo = self._momonga(module)
+        mo.internal_xmit_interval = 30
+        th, out = _in_thread(mo.open)
+        _until(lambda: module.count('SKJOIN') == 1)
+        time.sleep(0.1)
+
+        mo.close()
+        mo.internal_xmit_interval = 0
+        mo.open()
+
+        th.join(5)
+        self.assertIsInstance(out[0], MomongaSkCommandCancelled)
+        self._works(module, mo)
+
+    def test_over_a_recovery_in_its_scan(self):
+        for _ in range(3):
+            module = self._module()
+            mo = self._momonga(module, reopen_delays=[0.05] * 20)
+            mo.open()
+            module.meter_silent = True
+            module.hook = lambda name: '' if name == 'SKSCAN' else None
+            th, out = _in_thread(mo.get_instantaneous_power)
+            _until(lambda module=module: module.count('SKSCAN') == 2)
+
+            module.meter_silent, module.hook = False, None
+            mo.close()
+            mo.open()
+
+            th.join(5)
+            self.assertIsInstance(out[0], MomongaNeedToReopen)
+            time.sleep(0.2)
+            self._works(module, mo)
+            self.assertEqual(module.count('SKJOIN'), 2)
+
+    def test_over_a_reopen_that_was_waiting_its_turn(self):
+        module = self._module()
+        mo = self._momonga(module)
+        mo.open()
+        module.hook = lambda name: '' if name == 'SKSCAN' else None
+        first, first_out = _in_thread(mo.reopen)
+        _until(lambda: module.count('SKSCAN') == 2)
+        second, second_out = _in_thread(mo.reopen)
+        time.sleep(0.1)
+        module.hook = None
+
+        mo.close()
+        first.join(5)
+        second.join(5)
+
+        for out in (first_out, second_out):
+            self.assertIsInstance(out[0], MomongaSkCommandCancelled)
+        time.sleep(0.2)
+        self.assertFalse(mo.is_open)
+        _until(lambda: module.connected == 0)
+
+    def test_over_a_close_still_saying_goodbye(self):
+        module = self._module()
+        mo = self._momonga(module)
+        mo.open()
+        said = threading.Event()
+
+        def slowly(name):
+            if name == 'SKTERM':
+                said.wait(5)
+
+        module.hook = slowly
+        closing, out = _in_thread(mo.close)
+        _until(lambda: module.count('SKTERM') == 1)
+        opening, opened = _in_thread(mo.open)
+        time.sleep(0.1)
+        said.set()
+        closing.join(10)
+        opening.join(10)
+
+        self.assertEqual(out, [None])
+        self.assertIs(opened[0], mo)
+        self._works(module, mo)
+
+    def test_a_close_while_the_old_session_makes_way(self):
+        module = self._module()
+        mo = self._momonga(module)
+        mo.open()
+        said = threading.Event()
+
+        def slowly(name):
+            if name == 'SKTERM':
+                said.wait(5)
+
+        module.hook = slowly
+        opening, out = _in_thread(mo.open)
+        _until(lambda: module.count('SKTERM') == 1)
+        closing, _ = _in_thread(mo.close)
+        time.sleep(0.1)
+        said.set()
+        closing.join(10)
+        opening.join(10)
+
+        self.assertIsInstance(out[0], MomongaSkCommandCancelled)
+        self.assertEqual(module.count('SKSCAN'), 1)
+        _until(lambda: module.connected == 0)
+
+    def test_two_opens_at_once_are_one(self):
+        module = self._module()
+        mo = self._momonga(module)
+        held = threading.Event()
+
+        def slowly(name):
+            if name == 'SKSCAN':
+                held.wait(5)
+
+        module.hook = slowly
+        first, first_out = _in_thread(mo.open)
+        _until(lambda: module.count('SKSCAN') == 1)
+        second, second_out = _in_thread(mo.open)
+        time.sleep(0.1)
+        held.set()
+        first.join(10)
+        second.join(10)
+
+        self.assertEqual((first_out, second_out), ([mo], [mo]))
+        self.assertEqual(module.count('SKJOIN'), 1)
+        self._works(module, mo)
+
+
+class TestClosingThePortAtAnAwkwardTime(_WithAModule, TimeBoxedTestCase):
+
+    def test_while_the_module_is_asked_for_its_output_mode(self):
+        module = self._module()
+        module.hook = lambda name: '' if name == 'ROPT' else None
+        mo = self._momonga(module)
+        th, out = _in_thread(mo.open)
+        _until(lambda: module.count('ROPT') == 1)
+
+        mo.close()
+        th.join(5)
+
+        self.assertIsInstance(out[0], MomongaSkCommandCancelled)
+        _until(lambda: module.connected == 0)
+
+    def test_before_there_is_a_port(self):
+        module = self._module()
+        module.hook = lambda name: '' if name == 'ROPT' else None
+        mo = self._momonga(module)
+        real = serial.serial_for_url
+
+        def after_a_close(*args, **kwargs):
+            mo.close()
+            return real(*args, **kwargs)
+
+        with patch('serial.serial_for_url', after_a_close):
+            th, out = _in_thread(mo.open)
+            th.join(5)
+
+        self.assertFalse(th.is_alive())
+        self.assertIsInstance(out[0], MomongaSkCommandCancelled)
+        _until(lambda: module.connected == 0)
+
+    def test_an_interrupt_during_the_goodbye_still_lets_it_go(self):
+        module = self._module()
+        mo = self._momonga(module)
+        mo.open()
+        with patch.object(mo.session_manager.skw, 'skterm', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                mo.close()
+        _until(lambda: module.connected == 0)
+        self.assertFalse(any(t.name.startswith('Thread') and '(_receiver)' in t.name
+                             for t in threading.enumerate()))
 
 
 class TestWhatOthersSeeWhileTheSessionIsRebuilt(_WithAModule, TimeBoxedTestCase):
@@ -223,6 +407,42 @@ class TestWhatOthersSeeWhileTheSessionIsRebuilt(_WithAModule, TimeBoxedTestCase)
         started = time.monotonic()
         self.assertIsNone(mo.get_notification(timeout=0.3))
         self.assertGreaterEqual(time.monotonic() - started, 0.25)
+
+    def test_a_rebuild_that_ends_while_one_looks_is_not_a_misuse(self):
+        mo = Momonga('', '', '/dev/ttyUSB0')
+        mo._reopen_done.clear()
+
+        class EndsNow:
+            def is_set(self):
+                mo.is_open = True
+                return True
+
+            def wait(self, timeout=None):
+                return self.is_set()
+
+        mo._reopen_done = EndsNow()
+        with patch.object(mo, '_request_locked', lambda *_a: ['answer']):
+            self.assertEqual(mo._request_to_get([]), ['answer'])
+        mo.is_open = False
+        self.assertIsNone(mo.get_notification(timeout=0))
+
+    def test_nobody_reads_energy_before_its_unit_is_known(self):
+        module = self._module()
+        mo = self._momonga(module)
+        seen = []
+        real = mo._init_energy_unit
+
+        def init():
+            seen.append(mo.is_open)
+            th, out = _in_thread(mo.get_measured_cumulative_energy)
+            th.join(5)
+            seen.append(type(out[0]))
+            real()
+
+        with patch.object(mo, '_init_energy_unit', init):
+            mo.open()
+        self.assertEqual(seen, [False, MomongaRuntimeError])
+        self.assertTrue(mo.is_open)
 
     def test_a_reader_hears_that_the_rebuild_failed(self):
         mo = Momonga('', '', '/dev/ttyUSB0')
@@ -379,7 +599,7 @@ class TestAnOpeningThatFailsLeavesNothingOpen(_WithAModule, TimeBoxedTestCase):
     def test_an_interrupt_lets_the_port_go(self):
         module = self._module()
         mo = self._momonga(module)
-        for where in ('_init_energy_unit', '_raise_if_close_requested'):
+        for where in ('_init_energy_unit', '_pause'):
             with self.subTest(where=where):
                 with patch.object(Momonga, where, side_effect=KeyboardInterrupt):
                     with self.assertRaises(KeyboardInterrupt):
@@ -473,6 +693,50 @@ class TestTheAsyncWrapper(_WithAModule, TimeBoxedAsyncTestCase):
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
+
+    async def _abandon_two_reopens(self, module, amo):
+        module.hook = lambda name: '' if name == 'SKSCAN' else None
+        for _ in range(2):
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(amo.reopen(), 0.3)
+
+    async def _is_closed_for_good(self, module, amo):
+        module.hook = None
+        for _ in range(500):
+            if module.connected == 0:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.3)
+        self.assertEqual(module.connected, 0)
+        self.assertFalse(amo.is_open)
+
+    async def test_leaving_closes_though_every_lifecycle_worker_is_taken(self):
+        module = self._module()
+        amo = self._momonga(module, AsyncMomonga)
+        started = None
+        async with amo:
+            await self._abandon_two_reopens(module, amo)
+            started = time.monotonic()
+        self.assertLess(time.monotonic() - started, 5)
+        await self._is_closed_for_good(module, amo)
+
+    async def test_leaving_by_cancellation_closes_too(self):
+        module = self._module()
+        amo = self._momonga(module, AsyncMomonga)
+        said, inside = threading.Event(), asyncio.Event()
+        self.addCleanup(said.set)
+
+        async def use():
+            async with amo:
+                await self._abandon_two_reopens(module, amo)
+                inside.set()
+
+        task = asyncio.create_task(use())
+        await inside.wait()
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await self._is_closed_for_good(module, amo)
 
     async def test_open_returns_the_instance_like_the_other_one(self):
         amo = self._momonga(self._module(), AsyncMomonga)

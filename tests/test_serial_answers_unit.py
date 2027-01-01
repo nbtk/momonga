@@ -37,6 +37,53 @@ class TestALineInPieces(TimeBoxedTestCase):
             self.assertEqual(skw._readline(), 'OK')
 
 
+    def test_a_line_that_lost_its_last_byte_is_still_one(self):
+        skw = _wrapper(b'OK\r', b'\n', b'EVENT 25\r\n')
+        self.assertEqual([skw._readline() for _ in range(3)], ['OK', '', 'EVENT 25'])
+
+    def test_a_stray_start_gives_way_to_a_line_that_starts_afresh(self):
+        for line in (b'EVENT 33 x\r\n', b'ERXUDP x\r\n', b'OK\r\n', b'FAIL ER04\r\n'):
+            with self.subTest(line=line):
+                skw = _wrapper(b'EVENT 2', line)
+                with self.assertLogs('momonga.momonga_sk_wrapper', 'WARNING'):
+                    skw._readline()
+                    self.assertEqual(skw._readline(), line.decode().strip())
+
+
+class TestLinesNobodyIsWaitingFor(TimeBoxedTestCase):
+
+    def test_they_are_kept_only_up_to_a_point(self):
+        skw = MomongaSkWrapper('/dev/ttyUSB0')
+        q = skw.subscribers['cmd_exec_q']
+        with patch('momonga.momonga_sk_wrapper._IDLE_LINES_LIMIT', 5):
+            for i in range(20):
+                skw._drop_idle_lines()
+                q.put(i)
+        self.assertEqual([q.get_nowait() for _ in range(q.qsize())], [15, 16, 17, 18, 19])
+
+    def test_the_publisher_sees_to_it(self):
+        skw = _wrapper(*[b'EVENT 21\r\n'] * 20)
+        with patch('momonga.momonga_sk_wrapper._IDLE_LINES_LIMIT', 5):
+            skw.received_packet_publisher()     # ends when the mock runs out
+        self.assertLessEqual(skw.subscribers['cmd_exec_q'].qsize(), 6)
+
+
+class TestCredentialsStayOutOfTheLog(TimeBoxedTestCase):
+
+    def test_also_where_the_echo_no_longer_names_its_command(self):
+        skw = _wrapper(b'SKSETWD C SECRETPASS12\r\n', b'x 00112233445566778899AABBCCDDEEFF\r\n')
+        with patch.object(skw, 'exec_command'):
+            skw.sksetpwd('SECRETPASS12')
+            skw.sksetrbid('00112233445566778899AABBCCDDEEFF')
+        with self.assertLogs('momonga.momonga_sk_wrapper', 'DEBUG') as logs:
+            skw._readline()
+            skw._readline()
+        text = ' '.join(logs.output)
+        self.assertNotIn('SECRETPASS12', text)
+        self.assertNotIn('00112233445566778899AABBCCDDEEFF', text)
+        self.assertEqual(text.count('****'), 2)
+
+
 class TestTheOptionCommands(TimeBoxedTestCase):
 
     def _asked(self, call, answer):
@@ -57,6 +104,17 @@ class TestTheOptionCommands(TimeBoxedTestCase):
     def test_a_wopt_that_is_refused_says_so_at_once(self):
         with self.assertRaises(MomongaSkCommandUnsupported):
             self._asked(lambda skw: skw._exec_wopt(1), b'FAIL ER04\r')
+
+
+    def test_a_wopt_the_module_does_not_have_is_not_taken_for_an_ropt(self):
+        # it would go on in binary, and fail minutes later for no visible reason
+        skw = MomongaSkWrapper('/dev/ttyUSB0')
+        with patch('serial.serial_for_url', return_value=MagicMock()), \
+             patch.object(skw, '_clear_buf'), \
+             patch.object(skw, '_exec_ropt', return_value=0), \
+             patch.object(skw, '_exec_wopt', side_effect=MomongaSkCommandUnsupported('WOPT')):
+            with self.assertRaises(MomongaSkCommandUnsupported):
+                skw.open()
 
 
 class TestAPortThatIsGone(TimeBoxedTestCase):

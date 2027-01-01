@@ -8,8 +8,8 @@ from collections.abc import Callable
 from types import TracebackType
 from typing import Any, Self
 
-from .momonga_exception import (MomongaError,
-                                MomongaNeedToReopen,
+from .momonga_echonet_enum import ECHONET_ESV_OFFSET, EchonetServiceCode
+from .momonga_exception import (MomongaNeedToReopen,
                                 MomongaRuntimeError,
                                 MomongaSkCommandCancelled,
                                 MomongaSkCommandExecutionFailure,
@@ -110,6 +110,10 @@ class MomongaSessionManager:
         self._rejoin_lock = threading.Lock()
         self._closing = False
         self._close_lock = threading.Lock()
+        # tells an opening that it is not wanted any more, and goes on telling
+        # it: _closing says only what this object was last asked to do
+        self.should_stop: Callable[[], bool] | None = None
+        self.skw.should_stop = self._is_closing
 
         self.on_meter_frame: Callable[[SkParsedRxUdp], None] | None = None
 
@@ -134,8 +138,10 @@ class MomongaSessionManager:
 
     def open(self) -> Self:
         logger.info('Opening a Momonga session...')
-        self._closing = False
+        with self._close_lock:  # let a close() that is still at it finish
+            self._closing = False
         try:
+            self._raise_if_closing()
             self.skw.open()
             # a close() that came while the port was opening had nothing to cancel
             self._raise_if_closing()
@@ -201,7 +207,7 @@ class MomongaSessionManager:
             logger.info('A Momonga session is open.')
             return self
         except BaseException as e:  # an interrupt must not leave the session up either
-            cut_short = self._closing and not isinstance(e, MomongaError)
+            cut_short = self._is_closing() and not isinstance(e, MomongaSkCommandCancelled)
             logger.error('Could not open a Momonga session. %s: %s', type(e).__name__, e)
             try:
                 self.close()
@@ -214,8 +220,11 @@ class MomongaSessionManager:
                                                 ' being opened.') from e
             raise
 
+    def _is_closing(self) -> bool:
+        return self._closing or (self.should_stop is not None and self.should_stop())
+
     def _raise_if_closing(self) -> None:
-        if self._closing:
+        if self._is_closing():
             raise MomongaSkCommandCancelled('The session was closed while it was being opened.')
 
     def close(self) -> None:
@@ -226,26 +235,37 @@ class MomongaSessionManager:
         logger.info('The Momonga session is closed.')
 
     def _close_locked(self) -> None:
+        # each step is taken whatever became of the one before it. Terminating
+        # can take half a minute, which is when an impatient Ctrl-C arrives
+        self._closing = True
+        try:
+            self._terminate_session()
+        finally:
+            try:
+                self.skw.cancel_commands()
+                self._stop_receiver()
+            finally:
+                self._force_open_gates()
+                self._announce_the_end()
+                self.skw.close()
+
+    def _terminate_session(self) -> None:
         rejoin_lock_acquired = self._rejoin_lock.acquire(timeout=_REJOIN_LOCK_LIMIT)
         if not rejoin_lock_acquired:
             logger.warning('Failed to acquire "_rejoin_lock".')
 
-        if self.session_established:
-            try:
+        try:
+            if self.session_established:
                 self.session_established = False
                 logger.info('Terminating the PANA session...')
                 self.skw.skterm(deadline=time.monotonic() + _SKTERM_LIMIT)
-            except Exception as e:
-                logger.warning('Failed to terminate the PANA session. %s: %s', type(e).__name__, e)
-            finally:
-                if rejoin_lock_acquired:
-                    self._rejoin_lock.release()
-        else:
+        except Exception as e:
+            logger.warning('Failed to terminate the PANA session. %s: %s', type(e).__name__, e)
+        finally:
             if rejoin_lock_acquired:
                 self._rejoin_lock.release()
 
-        self.skw.cancel_commands()
-
+    def _stop_receiver(self) -> None:
         if self._receiver_th is not None:
             if self._receiver_th.is_alive():
                 self._pkt_sbsc_q.put(_STOP_RECEIVER)  # to close the receiver thread.
@@ -257,14 +277,6 @@ class MomongaSessionManager:
 
         if self.skw.subscribers.get('pkt_sbsc_q') is not None:
             self.skw.subscribers.pop('pkt_sbsc_q')
-
-        self._force_open_gates()
-        self._announce_the_end()
-
-        if rejoin_lock_acquired and self._rejoin_lock.locked():
-            logger.error('"_rejoin_lock" is unexpectedly locked.')
-
-        self.skw.close()
 
     def _announce_the_end(self) -> None:
         self.notif_q.put(SESSION_ENDED)
@@ -343,6 +355,10 @@ class MomongaSessionManager:
                     elif num == SkEventNum.session_closed_unanswered:
                         self._close_session_gate()
                         logger.warning('The PANA session ended without an answer from the smart meter.')
+                    elif num == SkEventNum.tx_done and self._last_sent_a_reply():
+                        # not for the request that may be waiting: it would take
+                        # a failure for its own and send again
+                        logger.debug('The module is done with an INFC_Res: %s', parsed.param)
                     elif num in (SkEventNum.tx_done, SkEventNum.neighbor_discovery):
                         if not self._is_restricted_to_xmit():
                             self.recv_q.put(parsed)
@@ -366,6 +382,11 @@ class MomongaSessionManager:
             self._force_open_gates()  # whoever waits there finds the exception
 
         logger.debug('The packet receiver has been stopped.')
+
+    def _last_sent_a_reply(self) -> bool:
+        sent = self.skw.last_payload
+        return (isinstance(sent, bytes) and len(sent) > ECHONET_ESV_OFFSET
+                and sent[ECHONET_ESV_OFFSET] == EchonetServiceCode.infc_res)
 
     def raise_if_receiver_died(self) -> None:
         if self.receiver_exception is not None:

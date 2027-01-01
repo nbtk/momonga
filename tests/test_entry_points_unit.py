@@ -81,7 +81,7 @@ class TestTheAsyncSettingsReadBack(TimeBoxedTestCase):
     def test_every_tunable_reads_what_was_written(self):
         amo = AsyncMomonga('', '', '/dev/ttyUSB0')
         self.addCleanup(lambda: [ex.shutdown(wait=False) for ex in
-                                 (amo._executor, amo._notif_executor, amo._life_executor)])
+                                 (amo._executor, amo._notif_executor, amo._life_executor, amo._close_executor)])
         for name, value in (('xmit_retries', 7), ('recv_timeout', 9),
                             ('xmit_timeout', 11), ('internal_xmit_interval', 13)):
             with self.subTest(setting=name):

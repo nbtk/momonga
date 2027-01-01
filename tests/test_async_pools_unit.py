@@ -46,7 +46,7 @@ class _JammedGeneralPool(TimeBoxedAsyncTestCase):
             f.cancel()
         await asyncio.gather(*self.jam, return_exceptions=True)
         for ex in (self.amo._executor, self.amo._notif_executor,
-                   self.amo._life_executor):
+                   self.amo._life_executor, self.amo._close_executor):
             ex.shutdown(wait=False)
 
 
@@ -92,7 +92,7 @@ class TestADeadReadDoesNotHoldTheNextOne(TimeBoxedAsyncTestCase):
         self.addCleanup(release.set)
         self.addCleanup(lambda: [ex.shutdown(wait=False) for ex in
                                  (amo._executor, amo._notif_executor,
-                                  amo._life_executor)])
+                                  amo._life_executor, amo._close_executor)])
 
         # the first read wedges; it is shielded, so it keeps its worker
         amo._sync.get_notification.side_effect = lambda *a: release.wait(30)
