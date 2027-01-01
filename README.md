@@ -934,6 +934,11 @@ async def main():
 ## Other Methods
 `Momonga`の全メソッドに対応する`async`版が定義されている。`await mo.メソッド名()`の形式で呼び出せる。
 
+# Compatibility
+v1.0.0から、このREADMEに書いてある名前、引数、戻り値、例外は、バージョン番号の1つ目が変わるまで互換性を保つ。ログや例外の文面と、ここに書いていない名前は対象外。時間と回数の既定値は、番号の2つ目が上がるときに変わることがある。なくすものは、先に`DeprecationWarning`で知らせる。
+
+約束の全文は[Development](https://github.com/nbtk/momonga/blob/main/docs/development.md)にある。
+
 # Feedback
 イシュー報告、プルリクエスト、コメント等、なんでもよいのでフィードバックを歓迎する。星をもらうと開発が活発になる。<br>
 Questions, suggestions, and comments are welcome! Please feel free to write in English.
