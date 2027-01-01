@@ -447,7 +447,7 @@ PANをスキャンし、PANAセッションの確立を行う。自身を返す�
 ## momonga.close()
 PANAセッションを終了し、デバイスを解放する。すでに閉じている場合に呼んでもよい。
 
-他のスレッドのリクエストが応答や再接続を待っている場合、そのリクエストは`MomongaNeedToReopen`で終わり、閉じたセッションが自動で開き直されることはない。再び使うには`momonga.open()`か`momonga.reopen()`を呼ぶ。
+他のスレッドのリクエストが応答や再接続を待っている場合、そのリクエストは`MomongaNeedToReopen`で終わり、閉じたセッションが自動で開き直されることはない。`close()`のあとに発行したリクエストは`MomongaRuntimeError`になる。再び使うには`momonga.open()`か`momonga.reopen()`を呼ぶ。
 ### Arguments
 - Void
 ### Return Value

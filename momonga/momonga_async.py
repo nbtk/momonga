@@ -1,7 +1,6 @@
 import asyncio
 import collections
 import datetime
-import functools
 import logging
 import time
 
@@ -79,9 +78,20 @@ class AsyncMomonga:
              executor: ThreadPoolExecutor | None = None,
              ) -> asyncio.Future[_Result]:
         loop = asyncio.get_running_loop()
+        local = self._sync._local       # pyright: ignore[reportPrivateUsage]
+        life = self._sync._life         # pyright: ignore[reportPrivateUsage]
+
+        def call() -> _Result:
+            # it belongs to the life it was asked for in, not to the one a worker
+            # comes free in: close() is to end what was still queued as well
+            local.life = life
+            try:
+                return fn(*args)
+            finally:
+                local.life = None
+
         try:
-            return loop.run_in_executor(executor or self._executor,
-                                        functools.partial(fn, *args))
+            return loop.run_in_executor(executor or self._executor, call)
         except RuntimeError as e:
             raise MomongaRuntimeError('Momonga is not open.') from e
 

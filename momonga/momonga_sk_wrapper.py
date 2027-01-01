@@ -178,6 +178,8 @@ class MomongaSkWrapper:
         self.subscribers: dict[str, queue.Queue[Any]] = {'cmd_exec_q': queue.Queue()}
         self.device_strategy: DeviceStrategy = BP35C2Strategy()
         self._cmd_lock = threading.Lock()
+        # two threads that close the same descriptor may close somebody else's
+        self._port_lock = threading.RLock()
         self._cancelled = False
         self._partial_line = b''
         self._partial_since = 0.0
@@ -229,8 +231,7 @@ class MomongaSkWrapper:
             self._ser = serial.serial_for_url(self.dev, self.baudrate, timeout=_SK_COMMAND_LIMIT)
 
         try:
-            if self.should_stop is not None and self.should_stop():
-                raise MomongaSkCommandCancelled('The port was closed while it was being opened.')
+            self._raise_if_unwanted()
 
             # to drop garbage data in the buffer.
             self._clear_buf()
@@ -255,6 +256,7 @@ class MomongaSkWrapper:
             self._publisher_th_breaker = False  # set True when you want to stop the publisher.
             self.publisher_exception = None
             self._cancelled = False
+            self._raise_if_unwanted()  # a close() may have said so just before that
             self._partial_line = b''
             # from here on only the publisher reads the port. Set once, not per
             # read: rfc2217:// renegotiates the port on every assignment.
@@ -275,15 +277,22 @@ class MomongaSkWrapper:
 
     def close(self) -> None:
         publisher_th, self._publisher_th = self._publisher_th, None
-        if publisher_th is not None:
-            self._publisher_th_breaker = True
-            publisher_th.join(timeout=_PUBLISHER_JOIN_LIMIT)
-            if publisher_th.is_alive():
-                logger.warning('The received packet publisher is still running. It is stuck'
-                               ' reading the serial port and will stop when that read returns.')
-        if self._ser is not None and not self._ser.closed:
-            with _port('could not close %s' % self.dev):
-                self._ser.close()
+        try:
+            if publisher_th is not None:
+                self._publisher_th_breaker = True
+                publisher_th.join(timeout=_PUBLISHER_JOIN_LIMIT)
+                if publisher_th.is_alive():
+                    logger.warning('The received packet publisher is still running. It is stuck'
+                                   ' reading the serial port and will stop when that read returns.')
+        finally:  # an interrupt must not leave the port held
+            with self._port_lock:
+                if self._ser is not None and not self._ser.closed:
+                    with _port('could not close %s' % self.dev):
+                        self._ser.close()
+
+    def _raise_if_unwanted(self) -> None:
+        if self.should_stop is not None and self.should_stop():
+            raise MomongaSkCommandCancelled('The port was closed while it was being opened.')
 
     def _clear_buf(self) -> None:  # do not call this after open().
         with _port('could not clear the buffer'):

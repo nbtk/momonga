@@ -15,6 +15,7 @@ Run:
 """
 import asyncio
 import inspect
+import threading
 import unittest
 from unittest.mock import MagicMock
 
@@ -63,7 +64,7 @@ class TestEachCallReachesItsOwnSyncMethod(TimeBoxedAsyncTestCase):
 
     async def asyncSetUp(self):
         self.amo = AsyncMomonga('', '', '/dev/ttyUSB0')
-        self.amo._sync = MagicMock(spec=Momonga)
+        self.amo._sync = MagicMock(spec=Momonga, _local=threading.local(), _life=None)
         self.addCleanup(lambda: [ex.shutdown(wait=False) for ex in
                                  (self.amo._executor, self.amo._notif_executor,
                                   self.amo._life_executor, self.amo._close_executor)])

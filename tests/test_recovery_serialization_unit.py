@@ -137,13 +137,13 @@ class TestRequestsDuringAReopen(TimeBoxedTestCase):
     def test_a_request_hands_the_reopen_to_the_recovery_loop(self):
         mo = _make_mo(None)
         mo.is_open = False
-        mo._reopen_done.clear()  # a reopen is in flight
+        mo._life.rebuilders = 1  # a reopen is in flight
 
         try:
             with self.assertRaises(MomongaNeedToReopen):
                 mo._request(None, [])
         finally:
-            mo._reopen_done.set()
+            mo._life.rebuilders = 0
 
     def test_a_closed_momonga_is_still_refused_as_a_runtime_error(self):
         mo = _make_mo(None)
@@ -157,7 +157,7 @@ class TestRequestsDuringAReopen(TimeBoxedTestCase):
     def test_the_reopening_thread_is_not_refused_by_its_own_reopen(self):
         mo = _make_mo(None)
         mo.is_open = False
-        mo._reopen_done.clear()
+        mo._life.rebuilders = 1
         outcome = []
 
         def run():
@@ -170,7 +170,7 @@ class TestRequestsDuringAReopen(TimeBoxedTestCase):
         t = threading.Thread(target=run, daemon=True)
         t.start()
         t.join(2)
-        mo._reopen_done.set()
+        mo._life.rebuilders = 0
 
         self.assertEqual(outcome, ['MomongaRuntimeError'])
 

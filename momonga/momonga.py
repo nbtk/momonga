@@ -102,6 +102,21 @@ class _ReplayableIterator:
             yield delay
 
 
+class _Life(threading.Event):
+    """What a Momonga is between one close() and the next. Set once it is over.
+
+    Whatever opens the session, or waits for it, belongs to the life it began in
+    and ends with that, however soon the next one starts. What is known of those
+    at work is kept here for the same reason: what goes on in a life that is over
+    says nothing about this one.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.rebuilders = 0     # threads rebuilding the session, or about to try again
+        self.lost = False       # a rebuild failed, which is not the same as never open
+
+
 class Momonga:
     """A session with a low-voltage smart electric energy meter over Route B.
 
@@ -165,17 +180,9 @@ class Momonga:
         self._history_lock = threading.RLock()
         # one thread at a time opens or reopens. close() does not wait for it
         self._reopen_lock = threading.RLock()
-        # set while nobody is rebuilding the session, nor waiting to try again
-        self._reopen_done: threading.Event = threading.Event()
-        self._reopen_done.set()
-        self._rebuilders = 0
-        self._rebuilders_lock = threading.Lock()
-        # close() sets this one and puts another in its place, and whatever opens
-        # or waits for a session holds on to the one it started with. A flag that
-        # the next open() lowered would let what close() had ended carry on
-        self._closed: threading.Event = threading.Event()
-        # a reopen failed, which is not the same as never having been open
-        self._session_lost = False
+        self._life = _Life()
+        # held to change is_open, the life or what it says, and told of each
+        self._changed = threading.Condition()
         self._local: threading.local = threading.local()
 
         self._infc_pending: collections.deque[
@@ -390,31 +397,40 @@ class Momonga:
         then the meter did not answer. scan_retries and join_retries raise both the
         time and the number of chances.
         """
-        with self._until_closed():
-            had_to_wait = not self._reopen_lock.acquire(blocking=False)
-            if had_to_wait:
-                self._reopen_lock.acquire()
-            try:
-                if not (had_to_wait and self.is_open):
-                    self._raise_if_closed()
-                    self._open_locked()
-            finally:
-                self._reopen_lock.release()
+        with self._until_closed(), self._my_turn() as wanted:
+            if wanted:
+                self._open_locked()
         return self
 
+    @contextlib.contextmanager
+    def _my_turn(self) -> Generator[bool, None, None]:
+        """One at a time. False if the one before did what was wanted."""
+        had_to_wait = not self._reopen_lock.acquire(blocking=False)
+        if had_to_wait:
+            self._reopen_lock.acquire()
+        try:
+            wanted = not (had_to_wait and self.is_open)
+            if wanted:
+                self._raise_if_closed()
+            yield wanted
+        finally:
+            self._reopen_lock.release()
+
     def _open_locked(self) -> None:
+        life: _Life = self._local.life
         if not self._is_rebuilding():
-            self._session_lost = False
+            life.lost = False
         logger.info('Opening Momonga.')
         if self.is_open:
             logger.debug('There is a session already. It makes way for the new one.')
-            self.is_open = False
-            self.session_manager.close()
+            self._end_session()
+            # a request that waits to replace the old one must be able to tell
+            self.session_manager = self._new_session_manager()
         self.lqi = None
         self.rssi = None
         session_manager = self.session_manager
         session_manager.on_meter_frame = self._route_meter_frame
-        session_manager.should_stop = self._local.closed.is_set
+        session_manager.should_stop = life.is_set
         session_manager.open()
         try:
             self._pause(self.internal_xmit_interval)
@@ -424,17 +440,20 @@ class Momonga:
             finally:
                 self._local.opening = False
             # only now: a reading taken before the unit is known would be wrong
-            self.is_open = True
-            self._raise_if_closed()
-        except BaseException:  # an interrupt must not leave the session up either
-            self.is_open = False
+            with self._changed:
+                self._raise_if_closed()
+                self.is_open = True
+                life.lost = False
+                self._changed.notify_all()
+        except BaseException as err:  # an interrupt must not leave the session up either
             try:
                 session_manager.close()
             except Exception as e:
                 logger.warning('Failed to close the session that could not be opened. %s: %s',
                                type(e).__name__, e)
+            if life.is_set() and isinstance(err, MomongaNeedToReopen):
+                self._raise_if_closed(err)  # whatever it was that close() cut short
             raise
-        self._session_lost = False
         logger.info('Momonga is open.')
 
     def close(self) -> None:
@@ -443,10 +462,16 @@ class Momonga:
         Safe to call on a session that is already closed. A request still
         waiting to rebuild the session gives up rather than bring it back.
         """
-        if not self._is_rebuilding():
-            closed, self._closed = self._closed, threading.Event()
-            closed.set()
-            self._session_lost = False
+        with self._changed:
+            # all at once: a request that began in the new life and still found
+            # the session open would bring it back
+            life, self._life = self._life, _Life()
+            life.set()
+            self.is_open = False
+            self._changed.notify_all()
+        self._end_session()
+
+    def _end_session(self) -> None:
         logger.info('Closing Momonga.')
         self.is_open = False
         self.session_manager.close()
@@ -464,31 +489,24 @@ class Momonga:
         rather than failing. A second call from another thread waits for the
         first and is content with the session that one built, if it built one.
         """
-        with self._until_closed():
-            had_to_wait = not self._reopen_lock.acquire(blocking=False)
-            if had_to_wait:
-                self._reopen_lock.acquire()
-            try:
-                if not (had_to_wait and self.is_open):
-                    self._raise_if_closed()
-                    with self._rebuilding():
-                        self._reopen_locked()
-            finally:
-                self._reopen_lock.release()
+        with self._until_closed(), self._my_turn() as wanted:
+            if wanted:
+                with self._rebuilding():
+                    self._reopen_locked()
 
     def _reopen_locked(self) -> None:
         logger.info('Reopening Momonga session.')
         self._local.reopening = True
         try:
             try:
-                self.close()
+                self._end_session()
             except Exception:
                 logger.debug('Error closing Momonga during reopen (ignored)', exc_info=True)
 
             self.session_manager = self._new_session_manager()
             self.open()
         except BaseException:
-            self._session_lost = not self._local.closed.is_set()
+            self._local.life.lost = True
             raise
         finally:
             self._local.reopening = False
@@ -496,16 +514,15 @@ class Momonga:
 
     @contextlib.contextmanager
     def _rebuilding(self) -> Generator[None, None, None]:
-        with self._rebuilders_lock:
-            self._rebuilders += 1
-            self._reopen_done.clear()
+        life: _Life = self._local.life
+        with self._changed:
+            life.rebuilders += 1
         try:
             yield
         finally:
-            with self._rebuilders_lock:
-                self._rebuilders -= 1
-                if not self._rebuilders:
-                    self._reopen_done.set()
+            with self._changed:
+                life.rebuilders -= 1
+                self._changed.notify_all()
 
     @contextlib.contextmanager
     def _until_closed(self) -> Generator[None, None, None]:
@@ -514,22 +531,22 @@ class Momonga:
         From here on this thread answers to the close() that comes next, however
         many times Momonga is opened again after that.
         """
-        outer = getattr(self._local, 'closed', None)
-        self._local.closed = self._closed if outer is None else outer
+        outer = getattr(self._local, 'life', None)
+        self._local.life = self._life if outer is None else outer
         try:
             yield
         finally:
-            self._local.closed = outer
+            self._local.life = outer
 
     def _closed_during(self, delay: float) -> bool:
         """Wait out a delay, or less if the caller closes Momonga meanwhile."""
-        closed: threading.Event = self._local.closed
+        life: _Life = self._local.life
         give_up_at = time.monotonic() + delay
         # in slices, as Ctrl-C does not get through to a longer wait on Windows
         while (left := give_up_at - time.monotonic()) > 1:
-            if closed.wait(min(left, 1)):
+            if life.wait(min(left, 1)):
                 return True
-        return closed.wait(max(0.0, left))
+        return life.wait(max(0.0, left))
 
     def _pause(self, seconds: int | float) -> None:
         if self._closed_during(seconds):
@@ -541,9 +558,10 @@ class Momonga:
     def _is_opening(self) -> bool:
         return getattr(self._local, 'opening', False)
 
-    def _raise_if_closed(self) -> None:
-        if self._local.closed.is_set():
-            raise MomongaSkCommandCancelled('Momonga was closed while the session was being opened.')
+    def _raise_if_closed(self, cause: Exception | None = None) -> None:
+        if self._local.life.is_set():
+            raise MomongaSkCommandCancelled('Momonga was closed while the session'
+                                            ' was being opened.') from cause
 
     @staticmethod
     def _property_block_is_complete(data: bytes, opc: int) -> bool:
@@ -561,12 +579,12 @@ class Momonga:
         return None if deadline is None else max(0.0, deadline - time.monotonic())
 
     def _reopen_in_progress(self) -> bool:
-        return not self._reopen_done.is_set() and not self._is_rebuilding()
+        return self._life.rebuilders > 0 and not self._is_rebuilding()
 
     def _raise_if_not_open(self) -> None:
         if self.is_open:  # a rebuild was finished since the caller looked
             return
-        if self._session_lost:
+        if self._life.lost:
             raise MomongaNeedToReopen('The Momonga session was lost and could not be rebuilt.'
                                       ' Close Momonga and open it again.')
         raise MomongaRuntimeError('Momonga is not open.')
@@ -596,8 +614,10 @@ class Momonga:
         deadline = None if timeout is None else time.monotonic() + timeout
 
         if not self.is_open:
-            if not self._reopen_done.wait(timeout=self._remaining(deadline)):
-                return None
+            with self._changed:
+                if not self._changed.wait_for(lambda: self.is_open or not self._life.rebuilders,
+                                              timeout=self._remaining(deadline)):
+                    return None
             self._raise_if_not_open()
 
         session_manager = self.session_manager

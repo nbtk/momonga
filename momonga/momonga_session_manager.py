@@ -113,7 +113,8 @@ class MomongaSessionManager:
         self._xmit_allowed.set()
         self._rejoin_lock = threading.Lock()
         self._closing = False
-        self._close_lock = threading.Lock()
+        self._close_lock = threading.RLock()
+        self._close_running = False  # only looked at with the lock held
         # tells an opening that it is not wanted any more, and goes on telling
         # it: _closing says only what this object was last asked to do
         self.should_stop: Callable[[], bool] | None = None
@@ -234,7 +235,13 @@ class MomongaSessionManager:
     def close(self) -> None:
         logger.info('Closing the Momonga session...')
         with self._close_lock:
-            self._close_locked()
+            if self._close_running:  # by a signal handler, on top of a close()
+                return
+            self._close_running = True
+            try:
+                self._close_locked()
+            finally:
+                self._close_running = False
         logger.info('The Momonga session is closed.')
 
     def _close_locked(self) -> None:
