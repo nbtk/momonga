@@ -120,10 +120,10 @@ class TestKeepingASecretWhileMasking(TimeBoxedTestCase):
 
 class TestThePairingIdOfAScan(TimeBoxedTestCase):
 
-    def _with_the_id(self):
+    def _with_the_id(self, rbid=RBID):
         skw = _make_skw()
         with patch.object(skw, 'exec_command'):
-            skw.sksetrbid(RBID)
+            skw.sksetrbid(rbid)
         return skw
 
     def test_it_is_hidden_when_its_name_is_damaged(self):
@@ -131,6 +131,11 @@ class TestThePairingIdOfAScan(TimeBoxedTestCase):
             with self.subTest(length=length):
                 self.assertEqual(self._with_the_id()._mask('  PairD:' + RBID[-length:]),
                                  '  PairD:****')
+
+    def test_it_is_hidden_in_whatever_case_it_is_printed(self):
+        skw = self._with_the_id(RBID.lower())
+        self.assertEqual(skw._mask('  PairD:' + RBID[-8:]), '  PairD:****')
+        self.assertEqual(skw._mask('ETRBID ' + RBID), 'ETRBID ****')
 
     def test_hiding_the_end_does_not_leave_the_start_of_the_whole(self):
         self.assertEqual(self._with_the_id()._mask('ETRBID ' + RBID), 'ETRBID ****')

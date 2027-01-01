@@ -202,7 +202,8 @@ class MomongaSkWrapper:
         """
         text = _PAIR_ID.sub(r'\1****', _mask_secrets(text))
         for secret in self._secrets:
-            text = text.replace(secret, '****')
+            # in any case: the module need not print an ID the way it was given
+            text = re.sub(re.escape(secret), '****', text, flags=re.IGNORECASE)
         return text
 
     def _keep_secret(self, *values: str) -> None:
