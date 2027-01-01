@@ -397,12 +397,13 @@ class TestClosingThePortAtAnAwkwardTime(_WithAModule, TimeBoxedTestCase):
         module = self._module()
         mo = self._momonga(module)
         mo.open()
+        receiver = mo.session_manager._receiver_th
         with patch.object(mo.session_manager.skw, 'skterm', side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 mo.close()
         _until(lambda: module.connected == 0)
-        self.assertFalse(any(t.name.startswith('Thread') and '(_receiver)' in t.name
-                             for t in threading.enumerate()))
+        receiver.join(5)
+        self.assertFalse(receiver.is_alive())
 
 
 class TestWhatOthersSeeWhileTheSessionIsRebuilt(_WithAModule, TimeBoxedTestCase):

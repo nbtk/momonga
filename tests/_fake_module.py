@@ -89,6 +89,7 @@ class FakeModule:
         except OSError:
             pass
         finally:
+            conn.close()
             self.connected -= 1
 
     def _take_command(self, buf):

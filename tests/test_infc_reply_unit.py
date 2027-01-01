@@ -111,6 +111,10 @@ class TestTheReply(_AReceivingMomonga):
 
 class TestManyAtOnce(_AReceivingMomonga):
 
+    @staticmethod
+    def _answering_threads():
+        return {th for th in threading.enumerate() if th.name == 'momonga-infc-res'}
+
     def test_one_thread_answers_them_and_gives_up_the_oldest(self):
         held, sending = threading.Event(), threading.Event()
         self.addCleanup(held.set)
@@ -122,13 +126,13 @@ class TestManyAtOnce(_AReceivingMomonga):
             answered.append((payload[2:4], timeout))
 
         self.sm.xmitter = xmitter
-        before = threading.active_count()
+        before = self._answering_threads()
         self.mo._route_meter_frame(_infc())
         self.assertTrue(sending.wait(5))
         with self.assertLogs('momonga.momonga', 'WARNING') as logs:
             for _ in range(_INFC_LIMIT + 3):
                 self.mo._route_meter_frame(_infc())
-        self.assertEqual(threading.active_count(), before + 1)
+        self.assertEqual(len(self._answering_threads() - before), 1)
         self.assertEqual(len(logs.output), 3)
 
         held.set()
