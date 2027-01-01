@@ -15,7 +15,7 @@ import unittest
 
 from momonga.momonga import Momonga
 from momonga.momonga_echonet_data import (EchonetDataParser as Parser,
-                                          EchonetPropertyWithData)
+                                          EchonetPropertyWithData, now_in_japan)
 from momonga.momonga_echonet_enum import EchonetPropertyCode as EPC
 from momonga.momonga_exception import MomongaResponseNotExpected
 from tests._timebox import TimeBoxedTestCase
@@ -59,7 +59,7 @@ class TestTheAnswerIsCompared(_AMeterWithOneChoice):
     def test_the_day_asked_for(self):
         got = self.mo.get_historical_cumulative_energy_1(day=3)
         self.assertEqual(got[0]['timestamp'].date(),
-                         datetime.date.today() - datetime.timedelta(days=3))
+                         now_in_japan().date() - datetime.timedelta(days=3))
 
     def test_another_day(self):
         self.mo._request_to_set = lambda _reqs: None    # the choice does not stick
@@ -93,7 +93,7 @@ class TestThreadsDoNotTradeDays(_AMeterWithOneChoice):
                 except MomongaResponseNotExpected as e:
                     wrong.append(e)
                     continue
-                if got[0]['timestamp'].date() != (datetime.date.today()
+                if got[0]['timestamp'].date() != (now_in_japan().date()
                                                   - datetime.timedelta(days=day)):
                     wrong.append(day)
 

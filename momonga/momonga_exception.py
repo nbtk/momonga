@@ -185,9 +185,11 @@ class MomongaResponseNotExpected(MomongaError):
 
     A value of the wrong length or out of range, an undefined energy unit, a
     history of another day than the one asked for. A frame that is broken or that
-    answers something else is dropped and the wait goes on. The session is intact, so the next request usually
-    goes through - which is what separates it from MomongaSkResponseNotExpected,
-    where waiting is the right answer.
+    answers something else is dropped and the wait goes on. open() raises it too,
+    when it cannot read the energy unit, and then there is no session. Otherwise
+    the session is intact, so the next request usually goes through - which is
+    what separates it from MomongaSkResponseNotExpected, where waiting is the
+    right answer.
 
     Notifications never raise it. An unreadable property is handed back as raw
     bytes with a warning in the log.
@@ -198,7 +200,8 @@ class MomongaResponseNotPossible(MomongaError):
     """The meter said it could not do what was asked.
 
     Most often it does not support a property that was asked for. It says the
-    same of a value it will not take and while it has a fault. One unsupported code in a request is enough, however many were sent. What
-    the meter does support is in get_properties_to_get_values() and
+    same of a value it will not take and while it has a fault. One unsupported
+    code in a request is enough, however many were sent. What the meter does
+    support is in get_properties_to_get_values() and
     get_properties_to_set_values().
     """

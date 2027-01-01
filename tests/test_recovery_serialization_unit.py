@@ -21,6 +21,7 @@ REAL_SLEEP = time.sleep
 def _make_mo(reopen_delays):
     mo = Momonga(rbid='', pwd='', dev='', reopen_delays=reopen_delays)
     mo.is_open = True
+    mo.internal_xmit_interval = 0
     return mo
 
 

@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 
 from momonga.momonga import Momonga
 from momonga.momonga_async import AsyncMomonga
+from momonga.momonga_echonet_data import now_in_japan
 from momonga.momonga_exception import (MomongaError, MomongaSkCommandUnsupported,
                                        MomongaSkJoinFailure, MomongaSkScanFailure,
                                        MomongaTimeoutError)
@@ -220,7 +221,7 @@ class TestTheHistoricalDefaultsAreNow(TimeBoxedTestCase):
 
                 self.assertEqual(len(asked), 1)
                 self.assertIsInstance(asked[0], datetime.datetime)
-                self.assertLess(abs((datetime.datetime.now() - asked[0]).total_seconds()), 5)
+                self.assertLess(abs((now_in_japan() - asked[0]).total_seconds()), 5)
 
 
 if __name__ == '__main__':

@@ -59,8 +59,10 @@ def manual_recovery():
                 read_forever(mo)
         except momonga.MomongaNeedToReopen as e:
             report(e)  # the session is gone; a new one is worth having
-        except momonga.MomongaConnectionFailure as e:
-            report(e)  # the module, the port or the radio is not answering
+        except (momonga.MomongaConnectionFailure, momonga.MomongaResponseNotExpected) as e:
+            # the module, the port or the radio is not answering, or what the
+            # meter said while connecting could not be read
+            report(e)
             time.sleep(CONNECT_RETRY_DELAY)
 
 
@@ -69,14 +71,16 @@ def automatic_recovery():
 
     A schedule ending in repeat() never runs out, so a session lost in the
     middle of read_forever() never arrives here. open() is outside its scope,
-    so what goes wrong while connecting does: MomongaConnectionFailure, or
-    MomongaNeedToReopen if the meter joins and then does not answer.
+    so what goes wrong while connecting does: MomongaConnectionFailure,
+    MomongaNeedToReopen if the meter joins and then does not answer, or
+    MomongaResponseNotExpected if its answer could not be read.
     """
     while True:
         try:
             with momonga.Momonga(rbid, pwd, dev, reopen_delays=backoff) as mo:
                 read_forever(mo)
-        except (momonga.MomongaConnectionFailure, momonga.MomongaNeedToReopen) as e:
+        except (momonga.MomongaConnectionFailure, momonga.MomongaNeedToReopen,
+                momonga.MomongaResponseNotExpected) as e:
             report(e)
             time.sleep(CONNECT_RETRY_DELAY)
 

@@ -18,7 +18,8 @@ from .momonga_echonet_data import (EchonetProperty,
                                    EchonetDataParser,
                                    EchonetDataBuilder,
                                    PARSER_MAP,
-                                   ENERGY_PARSERS)
+                                   ENERGY_PARSERS,
+                                   now_in_japan)
 from .momonga_echonet_enum import (EchonetServiceCode, EchonetPropertyCode,
                                    ECHONET_LITE_EHD, ECHONET_LITE_PORT,
                                    ECHONET_EHD_SLICE, ECHONET_TID_SLICE,
@@ -33,7 +34,7 @@ from .momonga_exception import (MomongaError,
                                 MomongaValueError,
                                 MomongaRuntimeError)
 from .momonga_response import SkEventNum, SkTxResult, SkParsedEvent, SkParsedRxUdp
-from .momonga_session_manager import (GATE_WAIT_LIMIT,
+from .momonga_session_manager import (GATE_WAIT_LIMIT, require_count,
                                       MomongaSessionManager,
                                       SESSION_ENDED)
 from .momonga_sk_wrapper import DEFAULT_SKSENDTO_SEC
@@ -70,6 +71,16 @@ _REPLY_AS = {CONTROLLER_EOJ: CONTROLLER_EOJ,
 def _require_seconds(name: str, value: int | float) -> None:
     if not math.isfinite(value):
         raise MomongaValueError('%s must be a finite number of seconds, not %s' % (name, value))
+
+
+def _require_str(name: str, value: object) -> None:
+    # not the value itself, which may be a credential
+    if not isinstance(value, str):
+        raise MomongaValueError('%s must be a string, not %s' % (name, type(value).__name__))
+
+
+def _in_hex(epc: object) -> str:
+    return '%02X' % epc if isinstance(epc, int) else repr(epc)
 
 
 class _ReplayableIterator:
@@ -127,6 +138,8 @@ class Momonga:
                  join_retries: int = 3,
                  sksendto_sec: int = DEFAULT_SKSENDTO_SEC,
                  ) -> None:
+        for name, value in (('rbid', rbid), ('pwd', pwd), ('dev', dev)):
+            _require_str(name, value)
         self.xmit_retries = 12
         self.recv_timeout = None
         self.xmit_timeout = 300
@@ -217,8 +230,7 @@ class Momonga:
 
     @xmit_retries.setter
     def xmit_retries(self, value: int) -> None:
-        if value < 1:
-            raise MomongaValueError('xmit_retries must be 1 or more, not %s' % value)
+        require_count('xmit_retries', value)
         self._xmit_retries = value
 
     @property
@@ -1158,7 +1170,7 @@ class Momonga:
         Pass reverse=True for energy flowing the other way. None when the meter has
         no value.
         """
-        if reverse is False:
+        if not reverse:
             epc = EchonetPropertyCode.measured_cumulative_energy
         else:
             epc = EchonetPropertyCode.measured_cumulative_energy_reversed
@@ -1195,7 +1207,7 @@ class Momonga:
         The timestamps are this library's, not the meter's, so a read that spans
         midnight can date its entries a day off.
         """
-        if reverse is False:
+        if not reverse:
             epc = EchonetPropertyCode.historical_cumulative_energy_1
         else:
             epc = EchonetPropertyCode.historical_cumulative_energy_1_reversed
@@ -1264,7 +1276,7 @@ class Momonga:
         {'timestamp': datetime, 'cumulative energy': kWh}, and the energy is None
         when the meter has no value.
         """
-        if reverse is False:
+        if not reverse:
             epc = EchonetPropertyCode.cumulative_energy_measured_at_fixed_time
         else:
             epc = EchonetPropertyCode.cumulative_energy_measured_at_fixed_time_reversed
@@ -1290,7 +1302,7 @@ class Momonga:
         direction is None when the meter has no value for it.
         """
         if timestamp is None:
-            timestamp = datetime.datetime.now()
+            timestamp = now_in_japan()
 
         req = EchonetProperty(EchonetPropertyCode.historical_cumulative_energy_2)
         with self._history_lock:
@@ -1307,9 +1319,11 @@ class Momonga:
                                        timestamp: datetime.datetime,
                                        num_of_data_points: int = 12,
                                        ) -> None:
-        """Choose what get_historical_cumulative_energy_2() reads.
+        """Choose which time request_to_get() reads history 2 from.
 
         num_of_data_points is how many half-hourly data points, 1 to 12.
+        get_historical_cumulative_energy_2() sets what it is given and overwrites
+        this.
         """
         edt = EchonetDataBuilder.build_edata_to_set_time_for_historical_data_2(timestamp,
                                                                                num_of_data_points)
@@ -1340,7 +1354,7 @@ class Momonga:
         direction is None when the meter has no value for it.
         """
         if timestamp is None:
-            timestamp = datetime.datetime.now()
+            timestamp = now_in_japan()
 
         req = EchonetProperty(EchonetPropertyCode.historical_cumulative_energy_3)
         with self._history_lock:
@@ -1357,9 +1371,11 @@ class Momonga:
                                        timestamp: datetime.datetime,
                                        num_of_data_points: int = 10,
                                        ) -> None:
-        """Choose what get_historical_cumulative_energy_3() reads.
+        """Choose which time request_to_get() reads history 3 from.
 
         num_of_data_points is how many one-minute data points, 1 to 10.
+        get_historical_cumulative_energy_3() sets what it is given and overwrites
+        this.
         """
         edt = EchonetDataBuilder.build_edata_to_set_time_for_historical_data_3(timestamp,
                                                                                num_of_data_points)
@@ -1429,6 +1445,9 @@ class Momonga:
         """
         if not properties:
             return {}
+        for epc in properties:
+            if epc not in PARSER_MAP:
+                raise MomongaRuntimeError('There is no parser for EPC %s.' % _in_hex(epc))
         results = self._request_to_get([EchonetProperty(epc) for epc in properties])
         parsed_results: dict[EchonetPropertyCode | int, Any] = {}
         for r in results:

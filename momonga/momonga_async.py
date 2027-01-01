@@ -12,7 +12,8 @@ from typing import Any, Self, TypeVar
 
 from .momonga import Momonga
 from .momonga_echonet_enum import EchonetPropertyCode
-from .momonga_exception import MomongaRuntimeError, MomongaValueError
+from .momonga_exception import MomongaRuntimeError
+from .momonga_session_manager import require_count
 from .momonga_sk_wrapper import DEFAULT_SKSENDTO_SEC
 
 logger = logging.getLogger(__name__)
@@ -58,8 +59,7 @@ class AsyncMomonga:
                  join_retries: int = 3,
                  sksendto_sec: int = DEFAULT_SKSENDTO_SEC,
                  ) -> None:
-        if max_workers < 1:
-            raise MomongaValueError('max_workers must be 1 or more, not %s' % max_workers)
+        require_count('max_workers', max_workers)
         self._sync = Momonga(rbid, pwd, dev, baudrate, reset_dev, reopen_delays,
                              scan_retries, join_retries, sksendto_sec)
         self._orphaned: collections.deque[tuple[Momonga.Notification, Any]] = collections.deque()

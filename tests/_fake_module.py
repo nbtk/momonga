@@ -24,9 +24,10 @@ _SERIES = b'\x00\x00\x00\x01' * 48
 @contextlib.contextmanager
 def without_the_wait_for_a_real_port():
     """Opening spends two seconds listening for leftovers, and the reader looks
-    up once a second. Neither has anything to do with what is tested here."""
+    up once a second, and pyserial sleeps after closing a socket. None of it has anything to do with what is tested here."""
     with patch('momonga.momonga_sk_wrapper._PUBLISHER_READ_TIMEOUT', 0.05), \
-         patch('momonga.momonga_sk_wrapper.MomongaSkWrapper._clear_buf', lambda _self: None):
+         patch('momonga.momonga_sk_wrapper.MomongaSkWrapper._clear_buf', lambda _self: None), \
+         patch('serial.urlhandler.protocol_socket.time'):
         yield
 
 

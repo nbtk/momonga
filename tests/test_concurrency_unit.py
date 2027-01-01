@@ -143,12 +143,10 @@ class TestManyThreadsOnOneMomonga(TimeBoxedTestCase):
         _counts, values, _raw, _stuck = self._hammer(with_readers=False)
         self.assertEqual(len(values), len(set(values)), 'a reply reached two callers')
 
-    def test_retransmissions_reuse_the_transaction_id(self):
+    def test_no_two_frames_share_a_transaction_id(self):
         self._hammer(with_readers=False)
-        # more frames than ids means retransmission, which is the retry loop;
-        # more ids than requests would mean an id was skipped or duplicated
-        self.assertLessEqual(len(set(self.sent)), THREADS * PER_THREAD)
-        self.assertGreaterEqual(len(self.sent), len(set(self.sent)))
+        self.assertGreaterEqual(len(self.sent), THREADS * PER_THREAD)
+        self.assertEqual(len(set(self.sent)), len(self.sent))
 
 
 if __name__ == '__main__':

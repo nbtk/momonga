@@ -31,12 +31,12 @@ from momonga.momonga_sk_wrapper import MomongaSkWrapper
 from tests import error_handling_example as example
 from tests._timebox import TimeBoxedTestCase
 
-SOURCE = pathlib.Path(example.__file__).read_text()
+SOURCE = pathlib.Path(example.__file__).read_text(encoding='utf-8')
 TREE = ast.parse(SOURCE)
 
 GROUPS = (momonga.MomongaConnectionFailure, momonga.MomongaNeedToReopen)
 
-MANUAL = pathlib.Path('README.md').read_text()
+MANUAL = pathlib.Path('README.md').read_text(encoding='utf-8')
 
 
 def _manual_blocks():

@@ -64,6 +64,11 @@ def _deadline_passed(deadline: float | None) -> bool:
     return deadline is not None and time.monotonic() >= deadline
 
 
+def require_count(name: str, value: object) -> None:
+    if not isinstance(value, int) or value < 1:
+        raise MomongaValueError('%s must be a whole number of 1 or more, not %r' % (name, value))
+
+
 class MomongaSessionManager:
     def __init__(self,
                  rbid: str,
@@ -84,8 +89,7 @@ class MomongaSessionManager:
         # connection failed, which reads as a meter that is not there.
         for name, value in (('scan_retries', scan_retries),
                             ('join_retries', join_retries)):
-            if value < 1:
-                raise MomongaValueError('%s must be 1 or more, not %s' % (name, value))
+            require_count(name, value)
         self._scan_retries = scan_retries
         self._join_retries = join_retries
 
@@ -146,7 +150,7 @@ class MomongaSessionManager:
             # a close() that came while the port was opening had nothing to cancel
             self._raise_if_closing()
 
-            if self._reset_dev is True:
+            if self._reset_dev:
                 # to reset the specified wi-sun module.
                 self.skw.skreset()
 

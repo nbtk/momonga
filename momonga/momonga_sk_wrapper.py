@@ -123,7 +123,7 @@ def _port(what: str,
     PermissionError, for a port that has gone or was never there. None of
     those is something a caller of this library was told to expect, so they
     become MomongaIOError - which is an OSError too, so code already catching
-    that keeps working, and the recovery loop in _request_with_recovery still
+    that keeps working, and the recovery loop in Momonga._recover still
     sees it.
 
     failures widens what counts as the device failing. Opening adds

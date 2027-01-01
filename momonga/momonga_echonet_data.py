@@ -15,6 +15,20 @@ _DAY_NOT_SET = 0xFF
 _YEAR_NOT_SET = 0xFFFF
 
 
+# the meter is in Japan and its clock is set to that, wherever this runs
+_JAPAN = datetime.timezone(datetime.timedelta(hours=9), 'JST')
+
+
+def now_in_japan() -> datetime.datetime:
+    return datetime.datetime.now(_JAPAN).replace(tzinfo=None)
+
+
+def _as_the_meter_has_it(timestamp: datetime.datetime) -> datetime.datetime:
+    if timestamp.tzinfo is None:
+        return timestamp
+    return timestamp.astimezone(_JAPAN).replace(tzinfo=None)
+
+
 def _require_edt(edt: bytes | None, at_least: int, what: str, exactly: bool = False) -> None:
     """Refuse an EDT too short for the property it claims to carry.
 
@@ -298,7 +312,7 @@ class EchonetDataParser:
         day = int.from_bytes(edt[0:2], 'big')
         midnight = None
         if day != _DAY_NOT_SET:
-            midnight = (datetime.datetime.combine(datetime.date.today(), datetime.time.min)
+            midnight = (datetime.datetime.combine(now_in_japan().date(), datetime.time.min)
                         - datetime.timedelta(days=day))
         energy_data_points = edt[2:]
         historical_cumulative_energy: list[dict[str, datetime.datetime | int | float | None]] = []
@@ -481,6 +495,7 @@ class EchonetDataBuilder:
         if timestamp.year < 1 or timestamp.year > 9999:
             raise MomongaValueError('The year specified by the parameter "timestamp" must be between 1 and 9999.')
 
+        timestamp = _as_the_meter_has_it(timestamp)
         year = timestamp.year.to_bytes(2, 'big')
         month = timestamp.month.to_bytes(1, 'big')
         day = timestamp.day.to_bytes(1, 'big')
@@ -501,6 +516,7 @@ class EchonetDataBuilder:
         if timestamp.year < 1 or timestamp.year > 9999:
             raise MomongaValueError('The year specified by the parameter "timestamp" must be between 1 and 9999.')
 
+        timestamp = _as_the_meter_has_it(timestamp)
         year = timestamp.year.to_bytes(2, 'big')
         month = timestamp.month.to_bytes(1, 'big')
         day = timestamp.day.to_bytes(1, 'big')
