@@ -36,7 +36,6 @@ class TestALineInPieces(TimeBoxedTestCase):
              self.assertLogs('momonga.momonga_sk_wrapper', 'WARNING'):
             self.assertEqual(skw._readline(), 'OK')
 
-
     def test_a_line_that_lost_its_last_byte_is_still_one(self):
         skw = _wrapper(b'OK\r', b'\n', b'EVENT 25\r\n')
         self.assertEqual([skw._readline() for _ in range(3)], ['OK', '', 'EVENT 25'])
@@ -84,7 +83,32 @@ class TestCredentialsStayOutOfTheLog(TimeBoxedTestCase):
         self.assertEqual(text.count('****'), 2)
 
 
+    def test_also_as_bytes_are_written_in_python(self):
+        skw = _wrapper(b'x AB\\CD\r\n')
+        with patch.object(skw, 'exec_command'):
+            skw.sksetpwd('AB\\CD')
+        self.assertEqual(skw._mask("could not read b'x AB\\\\CD'"), "could not read b'x ****'")
+
+
+class TestWhatWasSentLast(TimeBoxedTestCase):
+    """An EVENT 21 is about this, and nothing else says what it is about."""
+
+    def test_it_is_the_last_datagram_whatever_came_after(self):
+        skw = _wrapper()
+        for payload in (b'one', b'two'):
+            skw.subscribers['cmd_exec_q'] = MagicMock(empty=lambda: True, get=lambda **_k: 'OK')
+            skw.exec_command(['SKSENDTO'], payload=payload)
+            skw.exec_command(['SKINFO'])
+            self.assertEqual(skw.last_payload, payload)
+
+
 class TestTheOptionCommands(TimeBoxedTestCase):
+
+    def test_an_answer_after_the_echo(self):
+        for answer in (b'OK 01\r', b'ROPT\rOK 01\r', b'ROPT\r\nOK 01\r'):
+            with self.subTest(answer=answer):
+                skw = _wrapper(*(bytes([b]) for b in answer))
+                self.assertEqual(skw._exec_ropt(), 1)
 
     def _asked(self, call, answer):
         skw = MomongaSkWrapper('/dev/ttyUSB0')
@@ -115,6 +139,20 @@ class TestTheOptionCommands(TimeBoxedTestCase):
              patch.object(skw, '_exec_wopt', side_effect=MomongaSkCommandUnsupported('WOPT')):
             with self.assertRaises(MomongaSkCommandUnsupported):
                 skw.open()
+
+
+class TestOpeningAgain(TimeBoxedTestCase):
+
+    def test_it_starts_without_half_a_line_of_last_time(self):
+        skw = MomongaSkWrapper('/dev/ttyUSB0')
+        skw._partial_line = b'ERXU'
+        with patch('serial.serial_for_url', return_value=MagicMock()), \
+             patch.object(skw, '_clear_buf'), \
+             patch.object(skw, '_exec_ropt', return_value=1), \
+             patch.object(skw, 'received_packet_publisher'), \
+             patch.object(skw, 'detect_device'):
+            skw.open()
+        self.assertEqual(skw._partial_line, b'')
 
 
 class TestAPortThatIsGone(TimeBoxedTestCase):
