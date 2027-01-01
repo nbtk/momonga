@@ -11,6 +11,7 @@ import queue
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from momonga.momonga import _INFC_LIMIT, Momonga
@@ -109,6 +110,18 @@ class TestTheReply(_AReceivingMomonga):
         self.assertLess(time.monotonic() - started, 1)
 
 
+class TestWhatAsksForNoReply(_AReceivingMomonga):
+
+    def test_it_gets_none(self):
+        answer = bytearray(_infc().data)
+        for esv in (0x73, 0x72, 0x71, 0x7E):        # INF, and answers to requests
+            with self.subTest(esv=hex(esv)):
+                answer[10] = esv
+                self.assertIsNone(self._answer_to(SimpleNamespace(data=bytes(answer), lqi=0, rssi=0)))
+        with self.subTest('an INFC of something else'):
+            self.assertIsNone(self._answer_to(_infc(seoj=b'\x01\x30\x01')))
+
+
 class TestManyAtOnce(_AReceivingMomonga):
 
     @staticmethod
@@ -132,7 +145,8 @@ class TestManyAtOnce(_AReceivingMomonga):
         with self.assertLogs('momonga.momonga', 'WARNING') as logs:
             for _ in range(_INFC_LIMIT + 3):
                 self.mo._route_meter_frame(_infc())
-        self.assertEqual(len(self._answering_threads() - before), 1)
+        answering, = self._answering_threads() - before
+        self.assertTrue(answering.daemon)       # it must not keep a program from ending
         self.assertEqual(len(logs.output), 3)
 
         held.set()

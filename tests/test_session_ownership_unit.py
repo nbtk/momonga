@@ -9,6 +9,7 @@ Run:
   python -m unittest tests/test_session_ownership_unit.py -v
 """
 import asyncio
+import gc
 import itertools
 import threading
 import time
@@ -222,7 +223,21 @@ class TestACloseThatLandsBetweenTwoSteps(_WithAModule, TimeBoxedTestCase):
         with patch.object(mo, '_init_energy_unit', mo._closed.set):
             with self.assertRaises(MomongaSkCommandCancelled):
                 mo.open()
+        self.assertFalse(mo.is_open)
         _until(lambda: module.connected == 0)
+
+
+class TestAnOpeningOverAnOpenSession(_WithAModule, TimeBoxedTestCase):
+
+    def test_the_old_one_is_not_offered_while_it_goes(self):
+        module = self._module()
+        mo = self._momonga(module)
+        mo.open()
+        seen = []
+        module.hook = lambda name: seen.append(mo.is_open) if name == 'SKTERM' else None
+        mo.open()
+        self.assertEqual(seen, [False])
+        self.assertTrue(mo.is_open)
 
 
 class TestTheLastWordIsTheLastCall(_WithAModule, TimeBoxedTestCase):
@@ -715,6 +730,39 @@ class TestTheAsyncWrapper(_WithAModule, TimeBoxedAsyncTestCase):
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
+
+    async def test_a_cancelled_close_says_so_and_still_closes(self):
+        complaints = []
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, c: complaints.append(c))
+        for error in (None, OSError('unplugged')):
+            with self.subTest(error=error):
+                amo = AsyncMomonga('', '', '/dev/ttyUSB0', max_workers=1)
+                going, go_on, done = threading.Event(), threading.Event(), threading.Event()
+
+                def close(going=going, go_on=go_on, done=done, error=error):
+                    going.set()
+                    go_on.wait(5)
+                    done.set()
+                    if error:
+                        raise error
+
+                amo._sync.close = close
+                task = asyncio.create_task(amo.close())
+                while not going.is_set():
+                    await asyncio.sleep(0.01)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                self.assertFalse(done.is_set())
+                go_on.set()
+                while not done.is_set():
+                    await asyncio.sleep(0.01)
+                await asyncio.sleep(0.05)
+                for pool in (amo._executor, amo._notif_executor, amo._life_executor, amo._close_executor):
+                    pool.shutdown(wait=False)
+                del task
+                gc.collect()
+        self.assertEqual(complaints, [])
 
     async def _abandon_two_reopens(self, module, amo):
         module.hook = lambda name: '' if name == 'SKSCAN' else None

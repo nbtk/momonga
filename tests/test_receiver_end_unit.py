@@ -11,7 +11,8 @@ from unittest.mock import MagicMock, patch
 
 from momonga.momonga import Momonga
 from momonga.momonga_device import BP35C2Strategy
-from momonga.momonga_exception import (MomongaNeedToReopen, MomongaSkJoinFailure)
+from momonga.momonga_exception import (MomongaNeedToReopen, MomongaSkCommandCancelled,
+                                       MomongaSkJoinFailure)
 from momonga.momonga_session_manager import MomongaSessionManager
 from momonga.momonga_sk_wrapper import PUBLISHER_STOPPED
 from tests._timebox import TimeBoxedTestCase
@@ -146,6 +147,45 @@ class TestEventsOfTheSessionsEnd(TimeBoxedTestCase):
             with self.subTest(event=event):
                 sm, _ = self._after(event)
                 self.assertFalse(sm._xmit_allowed.is_set())
+
+
+class TestAnOpeningNotices(TimeBoxedTestCase):
+    """A close() that lands between two commands has nothing to cancel."""
+
+    def _commands_when_closed(self, command=None):
+        sm = _make_sm()
+        sm.skw.skll64.return_value = MagicMock(ip6_addr=ADDR)
+        closed = threading.Event()
+        sm.should_stop = closed.is_set
+        if command is None:
+            closed.set()
+        else:
+            getattr(sm.skw, command).side_effect = lambda *_a, **_k: closed.set()
+        with self.assertLogs('momonga.momonga_session_manager', 'ERROR'), \
+             self.assertRaises(MomongaSkCommandCancelled):
+            sm.open()
+        self.assertIsNone(sm._receiver_th)
+        return [c[0] for c in sm.skw.method_calls]
+
+    def test_before_the_port_is_opened(self):
+        self.assertNotIn('open', self._commands_when_closed())
+
+    def test_once_the_port_is_open(self):
+        commands = self._commands_when_closed('open')
+        self.assertFalse({'skreset', 'sksreg', 'skscan'} & set(commands), commands)
+
+    def test_once_the_session_is_up(self):
+        self.assertIn('skterm', self._commands_when_closed('skjoin'))
+
+    def test_the_next_session_has_its_own_queue_of_notifications(self):
+        sm = _make_sm()
+        sm.skw.skll64.return_value = MagicMock(ip6_addr=ADDR)
+        queues = []
+        for _ in range(2):
+            sm.open()
+            queues.append(sm.notif_q)
+            sm.close()
+        self.assertIsNot(queues[0], queues[1])
 
 
 class TestClosingFromTwoThreads(TimeBoxedTestCase):

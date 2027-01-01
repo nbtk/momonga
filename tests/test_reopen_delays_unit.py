@@ -75,6 +75,21 @@ class TestTheDelayIsWaitedOut(TimeBoxedTestCase):
                 self.assertFalse(closed)
                 self.assertGreaterEqual(took, delay - 0.01)
 
+    def test_the_session_that_failed_again_is_replaced_too(self):
+        mo = momonga.Momonga('', '', '/dev/ttyUSB0', reopen_delays=[0, 0, 0])
+        mo.is_open = True
+        built = []
+
+        def reopen():
+            mo.session_manager = object()
+            built.append(mo.session_manager)
+
+        with patch.object(mo, '_request', side_effect=momonga.MomongaNeedToReopen('lost')), \
+             patch.object(mo, 'reopen', reopen):
+            with self.assertRaises(momonga.MomongaNeedToReopen):
+                mo._request_to_get([])
+        self.assertEqual(len(built), 3)
+
     def test_none_at_all(self):
         self.assertLess(self._timed(0)[1], 0.5)
 

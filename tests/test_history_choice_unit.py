@@ -111,6 +111,14 @@ class TestThreadsDoNotTradeDays(_AMeterWithOneChoice):
         self.assertEqual(wrong, [])
 
 
+class TestFewerPointsThanAskedFor(_AMeterWithOneChoice):
+
+    def test_they_are_still_of_the_time_asked_for(self):
+        self.leading = NOON_EDT
+        self.assertEqual(len(self.mo.get_historical_cumulative_energy_2(NOON, 3)), 1)
+        self.assertEqual(len(self.mo.get_historical_cumulative_energy_3(NOON, 3)), 1)
+
+
 class TestNobodyChoosesWhileAnotherReads(_AMeterWithOneChoice):
 
     def _wait_for_each_other(self, read, choose):

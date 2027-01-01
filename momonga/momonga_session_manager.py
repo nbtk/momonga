@@ -229,7 +229,6 @@ class MomongaSessionManager:
 
     def close(self) -> None:
         logger.info('Closing the Momonga session...')
-        self._closing = True
         with self._close_lock:
             self._close_locked()
         logger.info('The Momonga session is closed.')
