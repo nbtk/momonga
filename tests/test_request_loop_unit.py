@@ -78,12 +78,13 @@ class TestTheTransmitResultDecidesWhetherToSendAgain(_AModuleThatReportsItsSends
         self.assertEqual(self.mo.get_instantaneous_power(), POWER)
         self.assertEqual(len(self.attempts), 2)
 
-    def test_a_repeat_carries_the_same_transaction_id(self):
+    def test_a_repeat_carries_a_transaction_id_of_its_own(self):
+        # the acknowledgement may be what was lost, and the meter have had it
         self.script = [[_event(TX_DONE, NOT_SENT)], [_event(TX_DONE, SENT), 'reply']]
 
         self.mo.get_instantaneous_power()
 
-        self.assertEqual(len(set(self.attempts)), 1)
+        self.assertEqual(len(set(self.attempts)), 2)
 
     def test_neighbour_solicitation_is_not_a_failure(self):
         self.script = [[_event(TX_DONE, SOLICITING), _event(TX_DONE, SENT), 'reply']]

@@ -122,6 +122,11 @@ class TestTheParserBranchesThatNeedTheRightByte(TimeBoxedTestCase):
     def test_an_operation_status_the_meter_does_not_define(self):
         self.assertIsNone(Parser.parse_operation_status(b'\x00'))
 
+    def test_a_property_map_padded_out_to_its_full_length(self):
+        # appendix 2.11: what follows the listed codes is left blank
+        self.assertEqual(Parser.parse_property_map(bytes(17)), set())
+        self.assertEqual(Parser.parse_property_map(b'\x01\x80' + bytes(15)), {0x80})
+
     def test_a_property_map_carrying_a_code_the_library_does_not_know(self):
         got = Parser.parse_property_map(b'\x02\x80\x01')
 

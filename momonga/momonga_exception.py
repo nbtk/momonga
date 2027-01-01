@@ -192,9 +192,10 @@ class MomongaResponseNotExpected(MomongaError):
 
 
 class MomongaResponseNotPossible(MomongaError):
-    """The meter does not support a property that was asked for.
+    """The meter said it could not do what was asked.
 
-    One unsupported code in a request is enough, however many were sent. What
+    Most often it does not support a property that was asked for. It says the
+    same of a value it will not take and while it has a fault. One unsupported code in a request is enough, however many were sent. What
     the meter does support is in get_properties_to_get_values() and
     get_properties_to_set_values().
     """

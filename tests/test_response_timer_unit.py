@@ -17,7 +17,7 @@ from momonga.momonga import Momonga
 from momonga.momonga_echonet_data import EchonetProperty
 from momonga.momonga_echonet_enum import EchonetPropertyCode as EPC
 from momonga.momonga_exception import MomongaNeedToReopen, MomongaValueError
-from tests.test_request_loop_unit import (NEIGHBOR_DISCOVERY, NOT_SENT, POWER, SENT, TX_DONE,
+from tests.test_request_loop_unit import (NEIGHBOR_DISCOVERY, POWER, SENT, TX_DONE,
                                           _AModuleThatReportsItsSends, _event, _reply)
 from tests._timebox import TimeBoxedTestCase
 
@@ -69,11 +69,6 @@ class TestTheNextAttempt(_AModuleThatReportsItsSends):
         self.script = [[_event(TX_DONE, SENT)], [_event(TX_DONE, SENT)], ['reply']]
         self.assertEqual(self.mo.get_instantaneous_power(), POWER)
         self.assertEqual(len(set(self.attempts)), 3)
-
-    def test_a_send_the_module_gave_up_on_keeps_its_own(self):
-        self.script = [[_event(TX_DONE, NOT_SENT)], ['reply']]
-        self.mo.get_instantaneous_power()
-        self.assertEqual(len(set(self.attempts)), 1)
 
     def test_a_late_answer_to_an_earlier_attempt_counts(self):
         real = self.sm.xmitter

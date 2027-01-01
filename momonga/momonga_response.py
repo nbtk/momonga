@@ -13,7 +13,7 @@ class SkEventNum(IntEnum):
     rejoined            = 0x25
     session_end_requested = 0x26
     session_closed      = 0x27
-    no_session          = 0x28
+    session_closed_unanswered = 0x28
     session_lifetime    = 0x29
     rate_limit_exceeded = 0x32
     rate_limit_released = 0x33

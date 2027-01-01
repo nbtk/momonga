@@ -20,7 +20,7 @@ MomongaはBルートサービスを利用してスマートメーターと通信
 - メソッドは物理量に即して命名しており、ECHONETの英語版ドキュメントの表記とは必ずしも一致しない。対応するEPCを調べる場合はメソッド名ではなくEPCのコード値で検索すること。
 - 送信ブロッキングなど諸条件により応答が遅延することがあるため、`get_historical_cumulative_energy_1()`は日を跨ぐタイミングで実行すべきではない。
 - Momongaはスマートメーターに問い合わせる側（コントローラ）の通信だけを行う。ECHONET Liteノードとして他の機器からの要求に応える機能（ノードプロファイルやインスタンスリスト通知など）はない。
-- プロパティの定義（EDTの長さ、乗率、データなしを表すコードなど）は、ECHONET ConsortiumのMachine Readable Appendix **dataVersion 1.3.2 / release R（2026-06-12、配布物名 MRA_v1.4.0）** の低圧スマート電力量メータクラス（0x0288）および機器オブジェクトスーパークラス（0x0000）に照合している。初期値など、その配布物に含まれない事項はAPPENDIX ECHONET機器オブジェクト詳細規定 **Release R rev.4**、応答待ち時間や再送の手順は低圧スマート電力量メータ・HEMSコントローラ間アプリケーション通信インタフェース仕様書 **Version 1.10** による。
+- プロパティの定義（EDTの長さ、乗率、データなしを表すコードなど）は、ECHONET ConsortiumのMachine Readable Appendix **dataVersion 1.3.2 / release R（2026-06-12、配布物名 MRA_v1.4.0）** の低圧スマート電力量メータクラス（0x0288）および機器オブジェクトスーパークラス（0x0000）に照合している。履歴の収集日時の初期値など、その配布物に含まれない事項はAPPENDIX ECHONET機器オブジェクト詳細規定 **Release R rev.4**、応答待ち時間や再送の手順は低圧スマート電力量メータ・コントローラ間アプリケーション通信インタフェース仕様書 **Version 1.10** による。
 
 # Installation
 Python 3.11以降が必要。
@@ -210,10 +210,10 @@ Wi-SUNモジュールがコマンドを受け付けなかったとき（`FAIL ER
 `MomongaConnectionFailure`と`MomongaNeedToReopen`のどちらにも属さない。再接続では直らないので、待って再試行するのではなく渡した値を確認すること。
 
 ## momonga.MomongaResponseNotPossible
-スマートメーターがリクエストを処理できないと応答したときに送出される。多くの場合、リクエストしたEPC (ECHONET Property Code) をサポートしていないことを意味するが、スマートメーターの一時的な異常や、一度に要求したEPCが多すぎることが原因の場合もある。複数のEPCを同時に要求したときは、ひとつでも処理できないEPCがあるとこの例外が送出される。スマートメーターがサポートしているEPCは`momonga.get_properties_to_set_values()`、`momonga.get_properties_to_get_values()`で取得できる。
+スマートメーターがリクエストを処理できないと応答したときに送出される。多くの場合、リクエストしたEPC (ECHONET Property Code) をサポートしていないことを意味するが、スマートメーターの一時的な異常、設定しようとした値が範囲外、一度に要求したEPCが多すぎる、といった原因の場合もある。複数のEPCを同時に要求したときは、ひとつでも処理できないEPCがあるとこの例外が送出される。スマートメーターがサポートしているEPCは`momonga.get_properties_to_set_values()`、`momonga.get_properties_to_get_values()`で取得できる。
 
 ## momonga.MomongaResponseNotExpected
-スマートメーターの応答が読めなかったときに送出される。値の長さや範囲が規定と合わない、定義されていない積算電力量の単位が返った、履歴の収集日や収集日時が指定したものと違う、といった場合。フレームとして壊れている応答や、要求と対応しない応答は読み捨てて応答を待ち続けるので、この例外にはならない。Wi-SUNモジュールの応答が読めない場合は`MomongaSkResponseNotExpected`で、そちらは待って再試行する対象だが、こちらは違う。セッションが失われたわけではないので、次のリクエストは通ることが多い。通知（`get_notification()`）ではこの例外は送出されず、読めなかったプロパティの値が生のバイト列のまま返り、警告がログに出る。
+スマートメーターの応答が読めなかったときに送出される。値が規定より短い、日付や時刻として成り立たない、定義されていない積算電力量の単位が返った、履歴の収集日や収集日時が指定したものと違う、といった場合。フレームとして長さの合わない応答や、要求と対応しない応答は読み捨てて応答を待ち続けるので、この例外にはならない。Wi-SUNモジュールの応答が読めない場合は`MomongaSkResponseNotExpected`で、そちらは待って再試行する対象だが、こちらは違う。セッションが失われたわけではないので、次のリクエストは通ることが多い。通知（`get_notification()`）ではこの例外は送出されず、読めなかったプロパティの値が生のバイト列のまま返り、警告がログに出る。
 
 ## Exception Handling Example
 ```python3
@@ -280,7 +280,7 @@ with momonga.Momonga(rbid, pwd, dev, reopen_delays=backoff,
 
 # Transmission Restriction
 下記のイベントが発生したときMomongaはスマートメーターに対するコマンドの送信をブロッキングする。
-1. PANAセッションのライフタイムが近づきWi-SUNモジュールが自動再認証を試みているとき
+1. PANAセッションのライフタイムが尽きたあと、または再認証に失敗したあと、セッションが回復するまでのあいだ
 2. 送信データ量が規定値に達しWi-SUNモジュールが送信制限しているとき
 
 したがって開発者はデータ設定または取得関数を呼び出したあと即座に応答が返ってこない可能性を考慮すること。
@@ -380,7 +380,7 @@ momonga.Momonga(rbid, pwd, dev, join_retries=15)
 - 1つのプロパティの要求: 20秒
 - 複数のプロパティの要求、または積算電力量計測値履歴（EPC: 0xE2/0xE4/0xEC/0xEE）の要求: 60秒
 
-数値を指定すると、要求の種類によらずその秒数になる。
+数値を指定すると、要求の種類によらずその秒数になる。上の時間より短い値は仕様に反し、応答の前に次の要求を送ることになるので、試験以外では使わないこと。
 
 スマートメーターが応答しないとき、ひとつのリクエストを諦めるまでにかかる時間はおおむね`momonga.xmit_retries`と`momonga.recv_timeout`の積になる。既定値では約4分、複数のプロパティや履歴の要求では約12分。ただしこれは応答を待つ時間だけで、送信ブロッキング中の待ち時間は含まない。そちらは`momonga.xmit_timeout`が上限になる。
 
@@ -406,7 +406,7 @@ Momongaが続けて送信するときに空ける秒数。既定値は5。
 e.g.
 ```python3
 mo = momonga.Momonga(rbid, pwd, dev)
-mo.recv_timeout = 30  # longer, for a meter that answers slowly
+mo.recv_timeout = 90  # longer, for a meter that answers slowly
 mo.xmit_retries = 3   # give up sooner and let reopen_delays rebuild the session
 mo.xmit_timeout = 300 # give up after five minutes of blocked transmission
 ```
@@ -445,7 +445,7 @@ PANAセッションを一度終了し、張り直す。`MomongaNeedToReopen`を�
 
 - `momonga.is_open`: セッションが開いているか（`bool`）。電波の途絶などでセッションが失われても、次のリクエストが失敗するまでは`True`のままになる
 - `momonga.energy_unit`: 積算電力量の単位（`int | float`）。`momonga.open()`が取得する
-- `momonga.energy_coefficient`: 積算電力量の係数（`int`）。`momonga.open()`が取得する。スマートメーターが係数（EPC: 0xD3）をサポートしていないときは1
+- `momonga.energy_coefficient`: 積算電力量の係数（`int`）。`momonga.open()`が取得する。スマートメーターが係数（EPC: 0xD3）をサポートしていないときは1。サポートしているのに取得できなかったときは、`momonga.open()`が`MomongaNeedToReopen`を送出する
 
 ## momonga.lqi / momonga.rssi
 最後にスマートメーターから届いたパケットの受信品質。通知や、読み捨てた応答も含む。読み取り専用。
@@ -478,7 +478,7 @@ with momonga.Momonga(rbid, pwd, dev) as mo:
 ### Arguments
 - Void
 ### Return Value
-- str: スマートメーターの設置場所。設置者が独自に定義した値（0x80～0xFE）は`'user defined: 80'`のように16進数のコードで、将来のために予約された値は`'not implemented'`で返す
+- str: スマートメーターの設置場所。末尾の数字は場所番号で、0は番号が未設定であることを表す。設置者が独自に定義した値（0x80～0xFE）は`'user defined: 80'`のように16進数のコードで、将来のために予約された値は`'not implemented'`で返す
 
 e.g.
 ```python3
@@ -779,7 +779,7 @@ with momonga.Momonga(rbid, pwd, dev) as mo:
 ## momonga.request_to_get(properties: set[EchonetPropertyCode])
 複数のEchonetプロパティを一括取得するためのインタフェース。1回のリクエストにまとめて送信する。空の集合を渡すと何も送信せず、空の辞書を返す。
 
-- スマートメーターが一度に受け付けるプロパティの数には上限がある。仕様が求めるのは7つまでの対応である
+- スマートメーターが一度に受け付けるプロパティの数には上限がある。仕様がスマートメーターに求めるのは、APPENDIXのRelease R以降に対応する機種で7つまでの対応である。それより前の機種では、もっと少ないことがある。超えると`MomongaResponseNotPossible`になる
 - 積算電力量計測値履歴（EPC: 0xE2/0xE4/0xEC/0xEE）は、他のプロパティとまとめて取得できないスマートメーターがある。履歴は、そのときスマートメーターに設定されている収集日または収集日時のものが返る。未設定のときは各コマの収集日時がNoneになる
 ### Arguments
 - properties: EchonetPropertyCodeの集合

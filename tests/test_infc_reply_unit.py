@@ -23,8 +23,11 @@ NODE, OTHER = b'\x0e\xf0\x01', b'\x05\xff\x02'
 POWER = b'\x01\xe7\x04\x00\x00\x03\xe8'
 
 
-def _infc(deoj=CONTROLLER, properties=POWER, ehd=b'\x10\x81'):
-    data = ehd + b'\x12\x34' + b'\x02\x88\x01' + deoj + b'\x74' + properties
+METER = b'\x02\x88\x01'
+
+
+def _infc(deoj=CONTROLLER, properties=POWER, ehd=b'\x10\x81', seoj=METER):
+    data = ehd + b'\x12\x34' + seoj + deoj + b'\x74' + properties
     return SkParsedRxUdp(src_addr='FE80::1', dst_addr='', src_port=ECHONET_LITE_PORT,
                          dst_port=ECHONET_LITE_PORT, src_mac=b'', side=0, sec=1, data=data)
 
@@ -59,13 +62,20 @@ class TestTheReply(_AReceivingMomonga):
         self.assertTrue(self.sent.empty())
 
     def test_it_comes_from_whom_it_was_addressed_to(self):
-        for deoj, seoj in ((ANY_CONTROLLER, CONTROLLER), (NODE, NODE)):
+        for deoj, seoj in ((ANY_CONTROLLER, CONTROLLER), (NODE, NODE),
+                           (b'\x0e\xf0\x00', NODE)):
             with self.subTest(deoj=deoj.hex()):
                 self.assertEqual(self._answer_to(_infc(deoj))[4:7], seoj)
+
+    def test_the_node_itself_is_answered_but_its_news_is_not_the_meters(self):
+        answer = self._answer_to(_infc(NODE, b'\x01\xd5\x04\x01\x02\x88\x01', seoj=NODE))
+        self.assertEqual(answer[4:10], NODE + NODE)
+        self.assertTrue(self.sm.notif_q.empty())
 
     def test_what_cannot_be_answered_is_not(self):
         for what, frame in (('somebody else', _infc(OTHER)),
                             ('cut short', _infc(properties=b'\x01\xe7\x04\x00')),
+                            ('more than it counts', _infc(properties=POWER + b'\xe8\x00')),
                             ('no properties at all', _infc(properties=b''))):
             with self.subTest(what), self.assertLogs('momonga.momonga', 'WARNING'):
                 self.assertIsNone(self._answer_to(frame))

@@ -189,7 +189,7 @@ class EchonetDataParser:
         property_map = edt[1:]
         properties: set[EchonetPropertyCode | int] = set()
         if num_of_properties < 16:
-            for prop_code in property_map:
+            for prop_code in property_map[:num_of_properties]:  # the rest may be padding
                 try:
                     prop_code = EchonetPropertyCode(prop_code)
                 except ValueError:

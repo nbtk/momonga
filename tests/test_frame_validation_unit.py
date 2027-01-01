@@ -14,6 +14,7 @@ that only ever sends well-formed frames cannot see.
 Run:
   python -m unittest tests/test_frame_validation_unit.py -v
 """
+import dataclasses
 import queue
 import unittest
 from unittest.mock import MagicMock
@@ -133,6 +134,31 @@ class TestANotificationHasToBeFromTheMeter(_Base):
         self.mo._route_meter_frame(_rx(_frame(b'\x00\x01', REAL, esv=b'\x73')))
 
         self.assertFalse(self.sm.notif_q.empty())
+
+
+class TestAFrameIsTakenByWhatTheSpecificationFixes(_Base):
+
+    def _first_then_real(self, first):
+        def xmitter(payload, timeout=None):
+            self.sm.recv_q.put(first(payload[2:4]))
+            self.sm.recv_q.put(_rx(_frame(payload[2:4], REAL)))
+
+        self.sm.xmitter = xmitter
+        return self.mo.get_instantaneous_power()
+
+    def test_the_port_it_came_from_does_not_matter(self):
+        # ECHONET Lite 1.14 part 2, 1.2: only the destination port is fixed
+        frame = lambda tid: dataclasses.replace(_rx(_frame(tid, DECOY)), src_port=0xC350)  # noqa: E731
+        self.assertEqual(self._first_then_real(frame), DECOY)
+
+    def test_the_port_it_was_sent_to_does(self):
+        frame = lambda tid: dataclasses.replace(_rx(_frame(tid, DECOY)), dst_port=0x02CC)  # noqa: E731
+        self.assertEqual(self._first_then_real(frame), REAL)
+
+    def test_more_properties_than_it_counts_is_discarded(self):
+        # part 2, 3.2.6
+        frame = lambda tid: _rx(_frame(tid, DECOY) + b'\xe8\x04\x00\x01\x00\x01')  # noqa: E731
+        self.assertEqual(self._first_then_real(frame), REAL)
 
 
 class TestTheAcknowledgementCarriesNoData(_Base):

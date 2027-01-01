@@ -54,9 +54,11 @@ _HISTORICAL_DATA = frozenset((EchonetPropertyCode.historical_cumulative_energy_1
 
 # who an INFC may be addressed to here: the controller, every controller, and
 # the node itself
+_NODE_PROFILE_EOJ = b'\x0E\xF0\x01'
 _REPLY_AS = {CONTROLLER_EOJ: CONTROLLER_EOJ,
              CONTROLLER_EOJ[:2] + b'\x00': CONTROLLER_EOJ,
-             b'\x0E\xF0\x01': b'\x0E\xF0\x01'}
+             _NODE_PROFILE_EOJ: _NODE_PROFILE_EOJ,
+             _NODE_PROFILE_EOJ[:2] + b'\x00': _NODE_PROFILE_EOJ}
 
 
 def _require_seconds(name: str, value: int | float) -> None:
@@ -96,7 +98,8 @@ class Momonga:
 
     What is in neither is not one kind of thing. MomongaRuntimeError and
     MomongaValueError are calls that cannot work. MomongaResponseNotPossible
-    is a property this meter does not have. MomongaResponseNotExpected is a
+    is the meter saying it cannot do what it was asked, most often for want of
+    the property. MomongaResponseNotExpected is a
     reply that could not be read, and there the session is fine and the next
     request usually goes through.
     """
@@ -166,9 +169,22 @@ class Momonga:
         time.sleep(self.internal_xmit_interval)
         try:
             self.energy_coefficient = self.get_coefficient_for_cumulative_energy()
-        except MomongaResponseNotPossible:  # due to the property 0xD3 is optional.
+        except MomongaResponseNotPossible as e:  # due to the property 0xD3 is optional.
+            # the meter says the same when it has one and cannot give it just
+            # now, and every reading would be out by that factor from then on
+            time.sleep(self.internal_xmit_interval)
+            if self._has_coefficient():
+                raise MomongaNeedToReopen('The smart meter has a coefficient for its cumulative'
+                                          ' energy but did not give it.') from e
             self.energy_coefficient = 1
         time.sleep(self.internal_xmit_interval)
+
+    def _has_coefficient(self) -> bool:
+        try:
+            return (EchonetPropertyCode.coefficient_for_cumulative_energy
+                    in self.get_properties_to_get_values())
+        except MomongaResponseNotPossible:
+            return False
 
     @property
     def xmit_retries(self) -> int:
@@ -259,17 +275,17 @@ class Momonga:
         if frame.data[ECHONET_EHD_SLICE] != ECHONET_LITE_EHD:
             return
         seoj = frame.data[ECHONET_SEOJ_SLICE] if len(frame.data) >= 7 else b''
+        esv = frame.data[ECHONET_ESV_OFFSET] if len(frame.data) > 10 else -1
+        if esv == EchonetServiceCode.infc and seoj in (SMART_METER_EOJ, _NODE_PROFILE_EOJ):
+            # not from this thread: the module's answer to the reply comes
+            # after events only this thread can deal with
+            threading.Thread(target=self._send_infc_res,
+                             args=(frame.data, self.session_manager),
+                             name='momonga-infc-res', daemon=True).start()
         if seoj != SMART_METER_EOJ:
             return
-        esv = frame.data[ECHONET_ESV_OFFSET] if len(frame.data) > 10 else -1
         if esv in (EchonetServiceCode.inf, EchonetServiceCode.infc):
             self.session_manager.notif_q.put(frame)
-            if esv == EchonetServiceCode.infc:
-                # not from this thread: the module's answer to the reply comes
-                # after events only this thread can deal with
-                threading.Thread(target=self._send_infc_res,
-                                 args=(frame.data, self.session_manager),
-                                 name='momonga-infc-res', daemon=True).start()
         else:
             self.session_manager.recv_q.put(frame)
 
@@ -407,7 +423,7 @@ class Momonga:
             cur += 2 + data[cur + 1]
             if cur > len(data):
                 return False
-        return True
+        return cur == len(data)  # a frame with more in it than it counts is to be discarded
 
     @staticmethod
     def _remaining(deadline: int | float | None) -> float | None:
@@ -475,7 +491,7 @@ class Momonga:
         opc = data[ECHONET_OPC_OFFSET]
 
         if not self._property_block_is_complete(data, opc):
-            logger.warning('Received a truncated notification frame (%d bytes for OPC %d). Discarding.', len(data), opc)
+            logger.warning('Received a notification frame of the wrong length (%d bytes for OPC %d). Discarding.', len(data), opc)
             return None
 
         properties: dict[EchonetPropertyCode | int, Any] = {}
@@ -546,7 +562,7 @@ class Momonga:
         header = (ECHONET_LITE_EHD
                   + infc_data[ECHONET_TID_SLICE]
                   + reply_as
-                  + SMART_METER_EOJ
+                  + infc_data[ECHONET_SEOJ_SLICE]
                   + EchonetServiceCode.infc_res.to_bytes(1, 'big'))
         opc = infc_data[ECHONET_OPC_OFFSET]
         props = b''
@@ -657,7 +673,7 @@ class Momonga:
                 'Unexpected packet format. OPC was expected to be %s but %d was set.' % (req_opc, opc))
 
         if not Momonga._property_block_is_complete(data, opc):
-            raise MomongaResponseNotExpected('The response is truncated: %d bytes for OPC %d.' % (len(data), opc))
+            raise MomongaResponseNotExpected('The response has the wrong length: %d bytes for OPC %d.' % (len(data), opc))
 
         properties: list[EchonetPropertyWithData] = []
         cur = 12
@@ -705,10 +721,9 @@ class Momonga:
         # one session from start to end: an attempt must not carry on in the next
         # session with what the last one was asked
         session_manager = self.session_manager
-        tid = self._get_transaction_id()
-        tx_payload = self._build_payload(tid, esv, req_properties)
         # an answer to an earlier attempt answers this request just as well
-        tids = {self._tid_bytes(tid): tid}
+        tids: dict[bytes, int] = {}
+        tid = 0
         response_timeout = self._response_timeout(req_properties)
 
         while not session_manager.recv_q.empty():
@@ -716,6 +731,12 @@ class Momonga:
 
         xmit_budget = self.xmit_timeout
         for _ in range(self.xmit_retries):
+            # the meter may have had the last one, even if the module says it
+            # did not go out - an acknowledgement can be what was lost - and the
+            # specification does not let it be sent again under the same id
+            tid = self._get_transaction_id()
+            tids[self._tid_bytes(tid)] = tid
+            tx_payload = self._build_payload(tid, esv, req_properties)
             xmit_started = time.monotonic()
             try:
                 session_manager.xmitter(tx_payload, timeout=xmit_budget)
@@ -727,11 +748,6 @@ class Momonga:
                     res = session_manager.recv_q.get(timeout=self._remaining(response_deadline))
                 except queue.Empty:
                     logger.warning('The request for transaction id "%04X" timed out.', tid)
-                    # the meter may have had that one, and the specification does
-                    # not let it be sent again under the same transaction id
-                    tid = self._get_transaction_id()
-                    tx_payload = self._build_payload(tid, esv, req_properties)
-                    tids[self._tid_bytes(tid)] = tid
                     break  # to rexmit the request.
 
                 if res is SESSION_ENDED:
@@ -761,7 +777,7 @@ class Momonga:
                     else:
                         continue
                 elif isinstance(res, SkParsedRxUdp):
-                    if not (res.src_port == res.dst_port == ECHONET_LITE_PORT):
+                    if res.dst_port != ECHONET_LITE_PORT:  # the source port is not specified
                         continue
                     elif res.side:
                         continue

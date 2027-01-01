@@ -661,7 +661,7 @@ class MomongaSkWrapper:
         res = self.exec_command(['SKTERM'], ['EVENT 27', 'EVENT 28'],
                                 lock_timeout=lock_timeout, deadline=deadline)
         if res[-1].startswith('EVENT 28'):
-            logger.warning('There was no session to terminate.')
+            logger.warning('The session was terminated without an answer from the smart meter.')
 
     def sksendto(self,
                  ip6_addr: str,

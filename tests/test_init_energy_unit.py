@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from momonga.momonga import Momonga
-from momonga.momonga_exception import MomongaResponseNotPossible
+from momonga.momonga_exception import MomongaNeedToReopen, MomongaResponseNotPossible
 from tests._timebox import TimeBoxedTestCase
 
 INIT = '_init_energy_unit'
@@ -20,7 +20,7 @@ def _make_mo():
     return mo
 
 
-def _trace(mo, coefficient_supported):
+def _trace(mo, coefficient_supported, listed=False):
     events = []
 
     def unit():
@@ -33,7 +33,14 @@ def _trace(mo, coefficient_supported):
             raise MomongaResponseNotPossible('0xD3 is optional')
         return 1
 
+    def readable():
+        events.append('9F')
+        if listed is None:
+            raise MomongaResponseNotPossible('not even this')
+        return {0xD3} if listed else set()
+
     with patch.object(mo, 'get_unit_for_cumulative_energy', unit), \
+         patch.object(mo, 'get_properties_to_get_values', readable), \
          patch.object(mo, 'get_coefficient_for_cumulative_energy', coefficient), \
          patch('momonga.momonga.time.sleep', lambda s: events.append('sleep %s' % s)):
         getattr(mo, INIT)()
@@ -46,9 +53,20 @@ class TestTransmissionSpacing(TimeBoxedTestCase):
         events = _trace(_make_mo(), coefficient_supported=True)
         self.assertEqual(events, ['E1', 'sleep 5', 'D3', 'sleep 5'])
 
-    def test_spacing_is_the_same_without_the_optional_property(self):
+    def test_finding_out_why_there_is_no_coefficient_is_spaced_too(self):
         events = _trace(_make_mo(), coefficient_supported=False)
-        self.assertEqual(events, ['E1', 'sleep 5', 'D3', 'sleep 5'])
+        self.assertEqual(events, ['E1', 'sleep 5', 'D3', 'sleep 5', '9F', 'sleep 5'])
+
+    def test_a_coefficient_the_meter_has_but_withholds_is_not_taken_for_one(self):
+        # every reading would be out by that factor for the whole session
+        mo = _make_mo()
+        with self.assertRaises(MomongaNeedToReopen):
+            _trace(mo, coefficient_supported=False, listed=True)
+
+    def test_a_meter_that_will_not_say_what_it_has_is_taken_at_its_word(self):
+        mo = _make_mo()
+        _trace(mo, coefficient_supported=False, listed=None)
+        self.assertEqual(mo.energy_coefficient, 1)
 
     def test_an_unsupported_coefficient_falls_back_to_one(self):
         mo = _make_mo()

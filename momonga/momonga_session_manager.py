@@ -340,7 +340,7 @@ class MomongaSessionManager:
                     elif num == SkEventNum.session_closed:
                         self._close_session_gate()
                         logger.debug('The PANA session has been closed successfully.')
-                    elif num == SkEventNum.no_session:
+                    elif num == SkEventNum.session_closed_unanswered:
                         self._close_session_gate()
                         logger.warning('The PANA session ended without an answer from the smart meter.')
                     elif num in (SkEventNum.tx_done, SkEventNum.neighbor_discovery):
