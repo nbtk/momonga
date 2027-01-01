@@ -47,6 +47,7 @@ class FakeModule:
         self.meter_silent = False
         self.day = 0xFF
         self._conn = None
+        self._asking = threading.local()
         self._send_lock = threading.Lock()
         threading.Thread(target=self._accept, daemon=True).start()
 
@@ -56,8 +57,11 @@ class FakeModule:
             self._conn.close()
 
     def say(self, text):
+        # an answer goes to the connection that asked, however late it is, and
+        # what the module says by itself to the one there is now
+        conn = getattr(self._asking, 'conn', self._conn)
         with self._send_lock:
-            self._conn.sendall(text.encode())
+            conn.sendall(text.encode())
 
     def event(self, num, param=''):
         self.say('EVENT %s %s 0%s\r\n' % (num, METER, param and ' ' + param))
@@ -80,6 +84,7 @@ class FakeModule:
             threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
 
     def _serve(self, conn):
+        self._asking.conn = conn
         buf = b''
         try:
             while chunk := conn.recv(4096):
