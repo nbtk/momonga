@@ -125,7 +125,6 @@ class MomongaSessionManager:
         self._scan_retries = scan_retries
         self._join_retries = join_retries
 
-        # the following value will be set a pyserial object.
         self.skw = MomongaSkWrapper(dev, baudrate, sksendto_sec)
 
         # the following values will be set by open() with skscan().
@@ -195,7 +194,6 @@ class MomongaSessionManager:
             self._raise_if_closing()
 
             if self._reset_dev:
-                # to reset the specified wi-sun module.
                 self.skw.skreset()
 
             # to show the rssi of the received packets.
@@ -206,10 +204,7 @@ class MomongaSessionManager:
                 logger.info('The module does not take SKSREG SA2, so link quality'
                             ' may not be available. %s', e)
 
-            # scanning a PAN from here.
-            # to set a route b id.
             self.skw.sksetrbid(self._rbid)
-            # to set a password.
             self.skw.sksetpwd(self._pwd)
             logger.info('The Route-B ID and the password were registered.')
             try:
@@ -224,13 +219,9 @@ class MomongaSessionManager:
             self.pan_id = scan_res.pan_id
             self.smart_meter_addr = self.skw.skll64(scan_res.mac_addr).ip6_addr
 
-            # joining a PAN from here.
             logger.info('Joining the PAN...')
-            # to set a channel.
             self.skw.sksreg('S2', self.channel)
-            # to set a pan id.
             self.skw.sksreg('S3', self.pan_id)
-            # to establish a pana session.
             try:
                 self.skw.skjoin(self._meter_addr, retry=self._join_retries)
                 self.session_established = True

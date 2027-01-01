@@ -1,5 +1,5 @@
 """
-Unit tests for the transmission spacing __init_energy_unit() applies.
+Unit tests for the transmission spacing _init_energy_unit() applies.
 
 Run:
   python -m unittest tests/test_init_energy_unit.py -v

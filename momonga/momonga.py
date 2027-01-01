@@ -883,7 +883,7 @@ class Momonga:
         tid = 0
 
         while not session_manager.recv_q.empty():
-            session_manager.recv_q.get()  # drops stored data
+            session_manager.recv_q.get()
 
         ignored: MomongaResponseNotExpected | None = None
         xmit_budget = self.xmit_timeout

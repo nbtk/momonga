@@ -24,7 +24,7 @@ def _make_skw():
 class TestSerialPortTimeout(TimeBoxedTestCase):
 
     def test_open_gives_the_port_a_finite_timeout(self):
-        # __clear_buf() restores whatever the port was created with
+        # _clear_buf() restores whatever the port was created with
         skw = MomongaSkWrapper('/dev/ttyUSB0')
 
         with patch('momonga.momonga_sk_wrapper.serial.Serial') as serial_cls:

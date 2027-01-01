@@ -174,7 +174,6 @@ class MomongaSkWrapper:
         self.baudrate = baudrate
         self.sksendto_sec = sksendto_sec
 
-        # the following value will be set a pyserial object.
         self._ser: serial.SerialBase | None = None
         self._publisher_th_breaker = False
         self._publisher_th: threading.Thread | None = None
@@ -238,7 +237,6 @@ class MomongaSkWrapper:
         try:
             self._raise_if_unwanted()
 
-            # to drop garbage data in the buffer.
             self._clear_buf()
 
             # to check udp payloads returned from the wi-sun module are in ascii format.
@@ -252,13 +250,13 @@ class MomongaSkWrapper:
                                     "in ASCII format. Note: the WOPT command can only be executed a limited number of times. "
                                     "This configuration is saved in the Wi-SUN module, so this log message should "
                                     "no longer appear.")
-                    self._exec_wopt(1)  # to make the wi-sun module return udp payloads in ascii format.
+                    self._exec_wopt(1)
 
             for q in list(self.subscribers.values()):
                 while not q.empty():
                     q.get()
 
-            self._publisher_th_breaker = False  # set True when you want to stop the publisher.
+            self._publisher_th_breaker = False
             self.publisher_exception = None
             self._cancelled = False
             self._raise_if_unwanted()  # a close() may have said so just before that
@@ -305,14 +303,12 @@ class MomongaSkWrapper:
             self._port_or_raise.write(b'\r\n')
             self._port_or_raise.flush()
             timeout = self._port_or_raise.timeout
-            self._port_or_raise.timeout = 2  # will wait the specified seconds.
+            self._port_or_raise.timeout = 2
             deadline = time.monotonic() + _BUF_CLEAR_LIMIT
             while self._port_or_raise.read():
-                # this loop clears garbage data if it exists.
                 if time.monotonic() >= deadline:
                     logger.warning('Gave up clearing the buffer. The Wi-SUN module keeps sending data.')
                     break
-            # to undo the timeout.
             self._port_or_raise.timeout = timeout
 
     def _exec_ropt(self) -> int:  # do not call this after open().
@@ -415,7 +411,7 @@ class MomongaSkWrapper:
                     continue
                 self._drop_idle_lines()
                 for q in list(self.subscribers.values()):
-                    q.put(line)  # will dispatch the line to each subscriber
+                    q.put(line)
         except Exception as e:
             logger.error('An exception was raised from the publisher thread. %s: %s', type(e).__name__, e)
             if self._ser is my_ser:

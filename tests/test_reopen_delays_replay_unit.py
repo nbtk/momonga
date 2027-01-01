@@ -12,7 +12,7 @@ from tests._timebox import TimeBoxedTestCase
 
 
 def _schedule_of(reopen_delays, recoveries=3, cap=5):
-    # mirrors "for delay in self.reopen_delays" in __request_with_recovery
+    # mirrors "for delay in self.reopen_delays" in _recover
     mo = Momonga(rbid='', pwd='', dev='', reopen_delays=reopen_delays)
 
     rounds = []
