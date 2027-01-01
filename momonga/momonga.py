@@ -49,16 +49,6 @@ _INFC_RES_XMIT_LIMIT = 15
 _INFC_LIMIT = 32
 _NOTIFICATION_LIMIT = 1000
 
-# the least the meter has to be given before it may be asked again, from the
-# application interface specification 1.10, table 2-5: more for several
-# properties at once, and for a history whatever the number
-_RESPONSE_TIMER_1 = 20
-_RESPONSE_TIMER_2 = 60
-_HISTORICAL_DATA = frozenset((EchonetPropertyCode.historical_cumulative_energy_1,
-                              EchonetPropertyCode.historical_cumulative_energy_1_reversed,
-                              EchonetPropertyCode.historical_cumulative_energy_2,
-                              EchonetPropertyCode.historical_cumulative_energy_3))
-
 # who an INFC may be addressed to here: the controller, every controller, and
 # the node itself
 _NODE_PROFILE_EOJ = b'\x0E\xF0\x01'
@@ -161,7 +151,7 @@ class Momonga:
         for name, value in (('rbid', rbid), ('pwd', pwd), ('dev', dev)):
             _require_str(name, value)
         self.xmit_retries = 12
-        self.recv_timeout = None
+        self.recv_timeout = 12
         self.xmit_timeout = 300
         self.internal_xmit_interval = 5
         self._transaction_id: int = 0
@@ -247,32 +237,24 @@ class Momonga:
         self._xmit_retries = value
 
     @property
-    def recv_timeout(self) -> int | float | None:
+    def recv_timeout(self) -> int | float:
         """Seconds to wait for an answer before sending the request again.
 
-        None waits as long as the specification asks a controller to: 20
-        seconds, or 60 for more than one property or for a history. Multiplied
-        by xmit_retries, this is roughly how long a silent meter is waited on,
-        not counting time spent waiting to transmit, which xmit_timeout bounds.
+        An answer that comes after that is still taken, as long as the request
+        is being sent again. Multiplied by xmit_retries, this is roughly how long
+        a silent meter is waited on, not counting time spent waiting to transmit,
+        which xmit_timeout bounds.
         """
         return self._recv_timeout
 
     @recv_timeout.setter
-    def recv_timeout(self, value: int | float | None) -> None:
-        if value is not None:
-            _require_seconds('recv_timeout', value)
-            if value <= 0:
-                raise MomongaValueError('recv_timeout must be more than 0, not %s' % value)
+    def recv_timeout(self, value: int | float) -> None:
+        if value is None:  # pyright: ignore[reportUnnecessaryComparison]
+            raise MomongaValueError('recv_timeout must be a number of seconds.')
+        _require_seconds('recv_timeout', value)
+        if value <= 0:
+            raise MomongaValueError('recv_timeout must be more than 0, not %s' % value)
         self._recv_timeout = value
-
-    def _response_timeout(self,
-                          properties: list[EchonetPropertyWithData] | list[EchonetProperty],
-                          ) -> int | float:
-        if self.recv_timeout is not None:
-            return self.recv_timeout
-        if len(properties) > 1 or any(p.epc in _HISTORICAL_DATA for p in properties):
-            return _RESPONSE_TIMER_2
-        return _RESPONSE_TIMER_1
 
     @property
     def xmit_timeout(self) -> int | float:
@@ -899,7 +881,6 @@ class Momonga:
         # an answer to an earlier attempt answers this request just as well
         tids: dict[bytes, int] = {}
         tid = 0
-        response_timeout = self._response_timeout(req_properties)
 
         while not session_manager.recv_q.empty():
             session_manager.recv_q.get()  # drops stored data
@@ -918,7 +899,7 @@ class Momonga:
                 session_manager.xmitter(tx_payload, timeout=xmit_budget)
             finally:
                 xmit_budget = max(0.0, xmit_budget - (time.monotonic() - xmit_started))
-            response_deadline = time.monotonic() + response_timeout
+            response_deadline = time.monotonic() + self.recv_timeout
             while True:
                 try:
                     res = session_manager.recv_q.get(timeout=self._remaining(response_deadline))

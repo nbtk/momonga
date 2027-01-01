@@ -399,14 +399,13 @@ momonga.Momonga(rbid, pwd, dev, join_retries=15)
 Wi-SUNモジュールが送信コマンドそのものを`FAIL`で拒否した場合はこの回数とは別で、3秒おきに3回まで試み、それでも受け付けられなければ`MomongaNeedToReopen`を送出する。
 
 ## momonga.recv_timeout
-1回の送信に対して応答を待つ秒数。超えると、新しいトランザクションIDを付けて送り直す。0より大きい数値か`None`を指定する。既定値は`None`で、アプリケーション通信インタフェース仕様書が定める最短の時間だけ待つ。
+1回の送信に対して応答を待つ秒数。超えると、新しいトランザクションIDを付けて送り直す。0より大きい数値を指定する。既定値は12。
 
-- 1つのプロパティの要求: 20秒
-- 複数のプロパティの要求、または積算電力量計測値履歴（EPC: 0xE2/0xE4/0xEC/0xEE）の要求: 60秒
+送り直したあとに、それより前の送信に対する応答が届いた場合も、そのリクエストの応答として受け取る。
 
-数値を指定すると、要求の種類によらずその秒数になる。上の時間より短い値は仕様に反し、応答の前に次の要求を送ることになるので、試験以外では使わないこと。
+アプリケーション通信インタフェース仕様書は、プロパティ1つの要求で20秒、複数のプロパティや積算電力量計測値履歴の要求で60秒を、応答を待つ最短の時間としている。既定値はこれより短い。応答は通常数秒で届き、届かないときは電波で失われていることが多いので、早く送り直すためである。仕様の時間に合わせる場合や、応答の遅いスマートメーターで使う場合は、大きな値を指定する。
 
-スマートメーターが応答しないとき、ひとつのリクエストを諦めるまでにかかる時間はおおむね`momonga.xmit_retries`と`momonga.recv_timeout`の積になる。既定値では約4分、複数のプロパティや履歴の要求では約12分。ただしこれは応答を待つ時間だけで、送信ブロッキング中の待ち時間は含まない。そちらは`momonga.xmit_timeout`が上限になる。
+スマートメーターが応答しないとき、ひとつのリクエストを諦めるまでにかかる時間はおおむね`momonga.xmit_retries`と`momonga.recv_timeout`の積になる。既定値では約2分半。ただしこれは応答を待つ時間だけで、送信ブロッキング中の待ち時間は含まない。そちらは`momonga.xmit_timeout`が上限になる。
 
 ## momonga.xmit_timeout
 ひとつのリクエストが送信権を得るまでに待つ秒数の上限。送信ブロッキングが続いてこの秒数を超えると`MomongaXmitTimeout`を送出する。`MomongaNeedToReopen`のサブクラスなので、`reopen_delays`を指定していれば自動再接続の対象になる。既定値は300。
@@ -430,7 +429,7 @@ Momongaが続けて送信するときに空ける秒数。0以上。既定値は
 e.g.
 ```python3
 mo = momonga.Momonga(rbid, pwd, dev)
-mo.recv_timeout = 90  # longer than either default, for a meter that answers slowly
+mo.recv_timeout = 30  # longer, for a meter that answers slowly
 mo.xmit_retries = 3   # give up sooner and let reopen_delays rebuild the session
 mo.xmit_timeout = 300 # give up after five minutes of blocked transmission
 ```
@@ -438,7 +437,7 @@ mo.xmit_timeout = 300 # give up after five minutes of blocked transmission
 ## momonga.open()
 PANをスキャンし、PANAセッションの確立を行う。自身を返すので`with`のほか`mo = Momonga(...).open()`とも書ける。すでに開いている場合は、先にそのセッションを閉じる。他のスレッドが接続している最中に呼んだ場合は、その完了を待ち、接続できていればそのセッションを使う。
 
-所要時間はPANのスキャンとPANAセッションの確立が支配的で、電波状況によって数十秒から数分かかる。確立できなかった場合も、`MomongaSkScanFailure`または`MomongaSkJoinFailure`を送出するまでに同程度の時間がかかる。既定値での上限はスキャンが約2分（17秒＋35秒＋69秒）、確立が約2分（40秒×3回）で、`scan_retries`と`join_retries`を増やせばそのぶん延びる。PANAセッションを確立できても、そのあとスマートメーターが応答しなければ、さらに約4分待って`MomongaNeedToReopen`を送出する。`reopen_delays`で再接続の間隔を決めるときは、1回の再接続にこの時間が加わることを見込むこと。
+所要時間はPANのスキャンとPANAセッションの確立が支配的で、電波状況によって数十秒から数分かかる。確立できなかった場合も、`MomongaSkScanFailure`または`MomongaSkJoinFailure`を送出するまでに同程度の時間がかかる。既定値での上限はスキャンが約2分（17秒＋35秒＋69秒）、確立が約2分（40秒×3回）で、`scan_retries`と`join_retries`を増やせばそのぶん延びる。PANAセッションを確立できても、そのあとスマートメーターが応答しなければ、さらに約2分半待って`MomongaNeedToReopen`を送出する。`reopen_delays`で再接続の間隔を決めるときは、1回の再接続にこの時間が加わることを見込むこと。
 ### Arguments
 - Void
 ### Return Value
@@ -882,7 +881,7 @@ with momonga.Momonga(rbid, pwd, dev) as mo:
 
 放棄された処理はそのリクエストが終わるまで汎用プールの枠を占有する。占有時間は`Momonga`側の設定で決まる。
 
-- `reopen_delays`を指定していない場合の上限はおおむね`xmit_timeout`と`xmit_retries × recv_timeout`の和。既定値では約9分、複数のプロパティや履歴の要求では約17分。履歴の取得は設定と取得の2リクエストになる。`xmit_timeout`を大きくすればそのぶん延びる
+- `reopen_delays`を指定していない場合の上限はおおむね`xmit_timeout`と`xmit_retries × recv_timeout`の和。既定値では約7分半。履歴の取得は設定と取得の2リクエストになる。`xmit_timeout`を大きくすればそのぶん延びる
 - `reopen_delays`に`repeat()`など終わりのない列を渡している場合、放棄されたリクエストは再接続を繰り返していつまでも終わらない。`close()`を呼べば終わる
 
 占有時間を短くしたい場合は`xmit_timeout`を下げ、`max_workers`（1以上）には余裕を持たせること。終わりのない`reopen_delays`を避ければ、占有時間の上限も有限になる。汎用プールが放棄されたリクエストで埋まっても、`async with`文からの退出は専用スレッドで実行されるので待たされない。

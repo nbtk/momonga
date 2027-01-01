@@ -1,9 +1,11 @@
 """
 How long an answer is waited for, and what the next attempt looks like.
 
-The application interface specification gives the meter 20 seconds for one
-property and 60 for several or for a history (table 2-5), and does not let a
-request be sent again under the transaction id that timed out (2.4.3).
+The application interface specification does not let a request be sent again
+under the transaction id that timed out (2.4.3). It also gives the meter 20
+seconds for one property and 60 for several or for a history (table 2-5), which
+the default is shorter than, on purpose: in a log of 40,000 answers none came
+later than six seconds, and what did not come had been lost on the air.
 
 Run:
   python -m unittest tests/test_response_timer_unit.py -v
@@ -15,8 +17,6 @@ import time
 import unittest
 
 from momonga.momonga import Momonga
-from momonga.momonga_echonet_data import EchonetProperty
-from momonga.momonga_echonet_enum import EchonetPropertyCode as EPC
 from momonga.momonga_exception import (MomongaNeedToReopen, MomongaResponseNotExpected,
                                        MomongaValueError)
 from tests.test_request_loop_unit import (NEIGHBOR_DISCOVERY, POWER, SENT, TX_DONE,
@@ -24,45 +24,19 @@ from tests.test_request_loop_unit import (NEIGHBOR_DISCOVERY, POWER, SENT, TX_DO
 from tests._timebox import TimeBoxedTestCase
 
 
-class TestTheSpecifiedTimers(TimeBoxedTestCase):
-
-    def setUp(self):
-        self.mo = Momonga('', '', '/dev/ttyUSB0')
-
-    def _timer(self, *epcs):
-        return self.mo._response_timeout([EchonetProperty(epc) for epc in epcs])
-
-    def test_one_property(self):
-        self.assertEqual(self._timer(EPC.instantaneous_power), 20)
-
-    def test_several_properties(self):
-        self.assertEqual(self._timer(EPC.instantaneous_power, EPC.instantaneous_current), 60)
-
-    def test_a_history_whatever_the_number(self):
-        for epc in (0xE2, 0xE4, 0xEC, 0xEE):
-            with self.subTest(epc=hex(epc)):
-                self.assertEqual(self._timer(EPC(epc)), 60)
-
-    def test_a_number_of_ones_own_is_taken_as_it_is(self):
-        self.mo.recv_timeout = 5
-        self.assertEqual(self._timer(EPC.historical_cumulative_energy_1), 5)
-        self.mo.recv_timeout = None
-        self.assertEqual(self._timer(EPC.instantaneous_power), 20)
-
-
 class TestWhatTheManualGivesAsDefaults(TimeBoxedTestCase):
 
     def test_they_are_the_defaults(self):
         mo = Momonga('', '', '/dev/ttyUSB0')
         self.assertEqual((mo.xmit_retries, mo.recv_timeout, mo.xmit_timeout,
-                          mo.internal_xmit_interval), (12, None, 300, 5))
+                          mo.internal_xmit_interval), (12, 12, 300, 5))
 
 
 class TestValuesThatCannotWork(TimeBoxedTestCase):
 
     def test_they_are_refused_when_set(self):
         mo = Momonga('', '', '/dev/ttyUSB0')
-        for name, bad in (('recv_timeout', 0), ('recv_timeout', -1),
+        for name, bad in (('recv_timeout', None), ('recv_timeout', 0), ('recv_timeout', -1),
                           ('recv_timeout', math.inf), ('recv_timeout', math.nan),
                           ('xmit_timeout', math.inf), ('xmit_timeout', math.nan),
                           ('internal_xmit_interval', -1), ('internal_xmit_interval', math.inf),

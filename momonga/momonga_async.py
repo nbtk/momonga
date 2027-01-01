@@ -110,18 +110,18 @@ class AsyncMomonga:
         self._sync.xmit_retries = value
 
     @property
-    def recv_timeout(self) -> int | float | None:
+    def recv_timeout(self) -> int | float:
         """Seconds to wait for an answer before sending the request again.
 
-        None waits as long as the specification asks a controller to: 20
-        seconds, or 60 for more than one property or for a history. Multiplied
-        by xmit_retries, this is roughly how long a silent meter is waited on,
-        not counting time spent waiting to transmit, which xmit_timeout bounds.
+        An answer that comes after that is still taken, as long as the request
+        is being sent again. Multiplied by xmit_retries, this is roughly how long
+        a silent meter is waited on, not counting time spent waiting to transmit,
+        which xmit_timeout bounds.
         """
         return self._sync.recv_timeout
 
     @recv_timeout.setter
-    def recv_timeout(self, value: int | float | None) -> None:
+    def recv_timeout(self, value: int | float) -> None:
         self._sync.recv_timeout = value
 
     @property
