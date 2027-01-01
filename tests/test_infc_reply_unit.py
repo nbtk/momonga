@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 from momonga.momonga import _INFC_LIMIT, Momonga
 from momonga.momonga_device import BP35C2Strategy
 from momonga.momonga_echonet_enum import ECHONET_LITE_PORT
+from momonga.momonga_exception import MomongaNeedToReopen
 from momonga.momonga_response import SkParsedRxUdp
 from momonga.momonga_session_manager import _STOP_RECEIVER, MomongaSessionManager
 from tests._timebox import TimeBoxedTestCase
@@ -46,8 +47,12 @@ class _AReceivingMomonga(TimeBoxedTestCase):
 
     def _answer_to(self, frame):
         self.mo._route_meter_frame(frame)
+        for _ in range(500):            # until the thread that answers has gone
+            if not self.mo._infc_answering:
+                break
+            time.sleep(0.01)
         try:
-            return self.sent.get(timeout=0.5)
+            return self.sent.get_nowait()
         except queue.Empty:
             return None
 
@@ -62,6 +67,15 @@ class TestTheReply(_AReceivingMomonga):
         self._answer_to(_infc())
         self.assertIn(0xE7, self.mo.get_notification(timeout=1)['properties'])
         self.assertTrue(self.sent.empty())
+
+    def test_a_notification_is_delivered_whatever_became_of_the_reply(self):
+        for error in (MomongaNeedToReopen('gone'), OSError('unplugged'), RuntimeError('a bug')):
+            with self.subTest(error=type(error).__name__):
+                self.sm.xmitter = MagicMock(side_effect=error)
+                with self.assertLogs('momonga.momonga', 'WARNING'):
+                    self._answer_to(_infc())
+                self.assertIn(0xE7, self.mo.get_notification(timeout=1)['properties'])
+                self.assertFalse(self.mo._infc_answering)
 
     def test_it_comes_from_whom_it_was_addressed_to(self):
         for deoj, seoj in ((ANY_CONTROLLER, CONTROLLER), (NODE, NODE),

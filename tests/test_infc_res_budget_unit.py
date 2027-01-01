@@ -37,36 +37,6 @@ def _make_sm() -> MomongaSessionManager:
     return sm
 
 
-class TestGetNotificationHonoursTimeout(TimeBoxedTestCase):
-
-    def test_returns_within_timeout_while_gate_is_closed(self):
-        mo = Momonga('', '', '/dev/ttyUSB0')
-        mo.is_open = True
-        sm = _make_sm()
-        sm._xmit_allowed.clear()
-        mo.session_manager = sm
-        sm.notif_q.put(_infc_frame())
-
-        started = time.monotonic()
-        result = mo.get_notification(timeout=0.3)
-        elapsed = time.monotonic() - started
-
-        self.assertIsNotNone(result)
-        self.assertLess(elapsed, 5)
-
-    def test_notification_is_still_delivered_when_infc_res_is_dropped(self):
-        mo = Momonga('', '', '/dev/ttyUSB0')
-        mo.is_open = True
-        sm = _make_sm()
-        sm._xmit_allowed.clear()
-        mo.session_manager = sm
-        sm.notif_q.put(_infc_frame())
-
-        result = mo.get_notification(timeout=0.3)
-
-        self.assertEqual(result['properties'][0xE7], 1000)
-
-
 def _make_mo_with_a_real_wrapper():
     """A session manager whose skw is the real wrapper, so the send is not a mock."""
     skw = MomongaSkWrapper('/dev/ttyUSB0', 115200)
@@ -125,6 +95,8 @@ class TestInfcResBudget(TimeBoxedTestCase):
         self.assertEqual(sm.xmitter.call_args.kwargs['timeout'], _INFC_RES_XMIT_LIMIT)
 
 
+
+class TestXmitterBudget(TimeBoxedTestCase):
     @patch('momonga.momonga_session_manager.time.sleep')
     def test_gate_wait_is_capped_by_the_budget(self, _sleep):
         sm = _make_sm()

@@ -90,9 +90,11 @@ class MomongaValueError(MomongaError, ValueError):
 
 
 class MomongaTimeoutError(MomongaConnectionFailure, TimeoutError):
-    """The Wi-SUN module did not answer during open().
+    """The Wi-SUN module did not answer when open() asked for its output mode.
 
-    Check the device path and that the module is attached.
+    That is the first thing it is asked. Check the device path and that the
+    module is attached. A module that falls silent later than that raises
+    MomongaNeedToReopen.
 
     Also a TimeoutError, which since Python 3.11 is what asyncio.TimeoutError
     is: wrapping an await in asyncio.wait_for() and catching that will not
@@ -181,8 +183,9 @@ class MomongaSkCommandBusy(MomongaNeedToReopen):
 class MomongaResponseNotExpected(MomongaError):
     """The meter's response could not be read.
 
-    A property shorter than its declared length, a property code that does not
-    match what was asked. The session is intact, so the next request usually
+    A value of the wrong length or out of range, an undefined energy unit, a
+    history of another day than the one asked for. A frame that is broken or that
+    answers something else is dropped and the wait goes on. The session is intact, so the next request usually
     goes through - which is what separates it from MomongaSkResponseNotExpected,
     where waiting is the right answer.
 

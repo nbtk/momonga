@@ -63,6 +63,7 @@ class TestValuesThatCannotWork(TimeBoxedTestCase):
         for name, bad in (('recv_timeout', 0), ('recv_timeout', -1),
                           ('recv_timeout', math.inf), ('recv_timeout', math.nan),
                           ('xmit_timeout', math.inf), ('xmit_timeout', math.nan),
+                          ('internal_xmit_interval', -1), ('internal_xmit_interval', math.inf),
                           ('xmit_retries', 0), ('xmit_retries', -1)):
             with self.subTest(name=name, value=bad):
                 before = getattr(mo, name)

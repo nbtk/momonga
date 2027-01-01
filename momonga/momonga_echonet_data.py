@@ -15,20 +15,26 @@ _DAY_NOT_SET = 0xFF
 _YEAR_NOT_SET = 0xFFFF
 
 
-def _require_edt(edt: bytes | None, at_least: int, what: str) -> None:
+def _require_edt(edt: bytes | None, at_least: int, what: str, exactly: bool = False) -> None:
     """Refuse an EDT too short for the property it claims to carry.
 
     int.from_bytes of a short slice is a number, not an error, so a meter that
     declares a shorter PDC than the property needs reads as a plausible wrong
     value: three bytes of a four-byte cumulative energy comes back 256 times
     small, and a truncated historical series comes back padded with readings
-    of zero. Neither the raw-value fallback in get_notification nor the one in
-    request_to_get can see that, because both are looking for an exception.
+    of zero. The raw-value fallback in get_notification cannot see that, because
+    it is looking for an exception.
+
+    One too long is as bad where the whole of it is read as a single number, and
+    exactly says so. Elsewhere what follows is left alone.
     """
     if edt is None or len(edt) < at_least:
         raise MomongaResponseNotExpected(
             'The EDT for %s is %s bytes long but %d are needed.'
             % (what, 'no' if edt is None else len(edt), at_least))
+    if exactly and len(edt) > at_least:
+        raise MomongaResponseNotExpected(
+            'The EDT for %s is %s bytes long but should be %d.' % (what, len(edt), at_least))
 
 
 def _scaled_energy(raw: int,
@@ -79,7 +85,7 @@ class EchonetPropertyWithData:
 class EchonetDataParser:
     @classmethod
     def parse_operation_status(cls, edt: bytes) -> bool | None:
-        _require_edt(edt, 1, 'an operation status')
+        _require_edt(edt, 1, 'an operation status', exactly=True)
         status = int.from_bytes(edt, 'big')
         if status == 0x30:  # turned on
             return True
@@ -142,7 +148,7 @@ class EchonetDataParser:
 
     @classmethod
     def parse_fault_status(cls, edt: bytes) -> bool | None:
-        _require_edt(edt, 1, 'a fault status')
+        _require_edt(edt, 1, 'a fault status', exactly=True)
         status_code = int.from_bytes(edt, 'big')
         if status_code == 0x41:
             status = True  # fault occurred
@@ -241,13 +247,13 @@ class EchonetDataParser:
 
     @classmethod
     def parse_coefficient_for_cumulative_energy(cls, edt: bytes) -> int:
-        _require_edt(edt, 4, 'a cumulative energy coefficient')
+        _require_edt(edt, 4, 'a cumulative energy coefficient', exactly=True)
         coefficient = int.from_bytes(edt, 'big')
         return coefficient
 
     @classmethod
     def parse_number_of_effective_digits_for_cumulative_energy(cls, edt: bytes) -> int:
-        _require_edt(edt, 1, 'a number of effective digits')
+        _require_edt(edt, 1, 'a number of effective digits', exactly=True)
         digits = int.from_bytes(edt, 'big')
         return digits
 
@@ -258,13 +264,13 @@ class EchonetDataParser:
             energy_unit: int | float,
             energy_coefficient: int,
     ) -> int | float | None:
-        _require_edt(edt, 4, 'a cumulative energy')
+        _require_edt(edt, 4, 'a cumulative energy', exactly=True)
         return _scaled_energy(int.from_bytes(edt, 'big'),
                               energy_unit, energy_coefficient)
 
     @classmethod
     def parse_unit_for_cumulative_energy(cls, edt: bytes) -> int | float:
-        _require_edt(edt, 1, 'a cumulative energy unit')
+        _require_edt(edt, 1, 'a cumulative energy unit', exactly=True)
         unit_index = int.from_bytes(edt, 'big')
         unit_map = {0x00: 1,
                     0x01: 0.1,
@@ -307,13 +313,13 @@ class EchonetDataParser:
 
     @classmethod
     def parse_day_for_historical_data_1(cls, edt: bytes) -> int | None:
-        _require_edt(edt, 1, 'a day for historical data 1')
+        _require_edt(edt, 1, 'a day for historical data 1', exactly=True)
         day = int.from_bytes(edt, 'big')
         return None if day == _DAY_NOT_SET else day
 
     @classmethod
     def parse_instantaneous_power(cls, edt: bytes) -> int | None:
-        _require_edt(edt, 4, 'an instantaneous power')
+        _require_edt(edt, 4, 'an instantaneous power', exactly=True)
         power = int.from_bytes(edt, 'big', signed=True)
         if power in _NOT_A_POWER:
             return None
@@ -336,7 +342,7 @@ class EchonetDataParser:
             energy_unit: int | float,
             energy_coefficient: int,
     ) -> dict[str, datetime.datetime | int | float | None]:
-        _require_edt(edt, 11, 'a cumulative energy at a fixed time')
+        _require_edt(edt, 11, 'a cumulative energy at a fixed time', exactly=True)
         timestamp = datetime.datetime(int.from_bytes(edt[0:2], 'big'),
                                       edt[2], edt[3], edt[4], edt[5], edt[6])
         cumulative_energy = _scaled_energy(int.from_bytes(edt[7:], 'big'),

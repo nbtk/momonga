@@ -145,7 +145,8 @@ class AsyncMomonga:
     def is_open(self) -> bool:
         """Whether a session is up.
 
-        False while reopen() is rebuilding one.
+        False while reopen() is rebuilding one, and True until then even if the
+        session has been lost: a request that failed does not change it.
         """
         return self._sync.is_open
 
@@ -172,8 +173,8 @@ class AsyncMomonga:
     def lqi(self) -> int | None:
         """Link quality of the last frame from the meter, 0 to 255.
 
-        None until a frame has arrived, and None again after the session is
-        rebuilt. BP35A1 and UDG-1-WSNE do not report it, so it stays None
+        None before the first frame of a session. open() itself gets a few, so it
+        is set by the time that returns. BP35A1 and UDG-1-WSNE do not report it, so it stays None
         there.
         """
         return self._sync.lqi
@@ -243,6 +244,17 @@ class AsyncMomonga:
     async def get_notification(self,
                                timeout: int | float | None = None,
                                ) -> Momonga.Notification | None:
+        """Take one notification the meter sent of its own accord.
+
+        Waits up to timeout seconds, or until one arrives when timeout is None,
+        and returns None if the wait runs out. Unlike the one in Momonga it waits
+        on past a frame that could not be made out, and if the session ends under
+        the wait it raises: MomongaRuntimeError after close(), MomongaNeedToReopen
+        if the session was lost.
+
+        An INFC is answered for you when it arrives, whether or not anybody is
+        reading.
+        """
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             # every time round: a read that was given up on may be taking the
@@ -287,8 +299,9 @@ class AsyncMomonga:
         """Yield notifications the meter sends of its own accord, as they arrive.
 
         timeout bounds each individual wait, not the stream: a wait that runs out
-        yields nothing and the next one begins. Nothing ends this generator on its
-        own - break out of the loop, or leave the session.
+        yields nothing and the next one begins. It does not end by itself: break
+        out of the loop, or have it raise what get_notification() raises when the
+        session ends.
         """
         while True:
             notif = await self.get_notification(timeout=timeout)

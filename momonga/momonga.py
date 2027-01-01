@@ -130,7 +130,7 @@ class Momonga:
         self.xmit_retries = 12
         self.recv_timeout = None
         self.xmit_timeout = 300
-        self.internal_xmit_interval: int | float = 5
+        self.internal_xmit_interval = 5
         self._transaction_id: int = 0
         self.energy_unit: int | float = 1
         self.energy_coefficient: int = 1
@@ -272,6 +272,23 @@ class Momonga:
             raise MomongaValueError('xmit_timeout must not be negative, not %s' % value)
         self._xmit_timeout = value
 
+    @property
+    def internal_xmit_interval(self) -> int | float:
+        """Seconds to leave between transmissions of its own.
+
+        Used inside open(), and before sending again when the module reports that
+        a transmission failed. Not used when a request is repeated because the
+        meter did not answer.
+        """
+        return self._internal_xmit_interval
+
+    @internal_xmit_interval.setter
+    def internal_xmit_interval(self, value: int | float) -> None:
+        _require_seconds('internal_xmit_interval', value)
+        if value < 0:
+            raise MomongaValueError('internal_xmit_interval must not be negative, not %s' % value)
+        self._internal_xmit_interval = value
+
     def __enter__(self) -> Self:
         return self.open()
 
@@ -351,8 +368,9 @@ class Momonga:
         How long this takes is dominated by the radio: tens of seconds to a few
         minutes. A failure costs about the same before it raises, and raising is
         what it does - MomongaSkScanFailure if no PAN answered, MomongaSkJoinFailure
-        if one did but the session never came up. scan_retries and join_retries
-        raise both the time and the number of chances.
+        if one did but the session never came up, MomongaNeedToReopen if it did and
+        then the meter did not answer. scan_retries and join_retries raise both the
+        time and the number of chances.
         """
         with self._until_closed():
             had_to_wait = not self._reopen_lock.acquire(blocking=False)
@@ -426,7 +444,7 @@ class Momonga:
         window raises MomongaNeedToReopen, or goes through the schedule of its
         own if reopen_delays is set. get_notification() waits for the new session
         rather than failing. A second call from another thread waits for the
-        first and is content with the session that one built.
+        first and is content with the session that one built, if it built one.
         """
         with self._until_closed():
             had_to_wait = not self._reopen_lock.acquire(blocking=False)
@@ -1171,8 +1189,8 @@ class Momonga:
 
         day is how many days back to read: 0 is today, 1 yesterday. Pass
         reverse=True for energy flowing the other way. Each entry is
-        {'timestamp': datetime, 'cumulative energy': kWh}, and any entry the meter
-        has no value for is None.
+        {'timestamp': datetime, 'cumulative energy': kWh}, where the energy is None
+        if the meter has no value for it.
 
         The timestamps are this library's, not the meter's, so a read that spans
         midnight can date its entries a day off.
@@ -1195,9 +1213,10 @@ class Momonga:
     def set_day_for_historical_data_1(self,
                                       day: int = 0,
                                       ) -> None:
-        """Choose which day get_historical_cumulative_energy_1() reads.
+        """Choose which day request_to_get() reads history 1 for.
 
-        0 is today, 1 yesterday.
+        0 is today, 1 yesterday. get_historical_cumulative_energy_1() sets the day
+        it is given and overwrites this one.
         """
         edt = EchonetDataBuilder.build_edata_to_set_day_for_historical_data_1(day)
         req = EchonetPropertyWithData(EchonetPropertyCode.day_for_historical_data_1, edt)
@@ -1205,7 +1224,7 @@ class Momonga:
             self._request_to_set([req])
 
     def get_day_for_historical_data_1(self) -> int | None:
-        """Which day get_historical_cumulative_energy_1() is set to read.
+        """Which day the meter gives history 1 for.
 
         None until a day has been set.
         """
@@ -1299,7 +1318,7 @@ class Momonga:
             self._request_to_set([req])
 
     def get_time_for_historical_data_2(self) -> dict[str, datetime.datetime | None | int]:
-        """What get_historical_cumulative_energy_2() is set to read.
+        """Which time the meter gives history 2 from, and how many points.
 
         {'timestamp': datetime | None, 'number of data points': int}
         """
@@ -1349,7 +1368,7 @@ class Momonga:
             self._request_to_set([req])
 
     def get_time_for_historical_data_3(self) -> dict[str, datetime.datetime | None | int]:
-        """What get_historical_cumulative_energy_3() is set to read.
+        """Which time the meter gives history 3 from, and how many points.
 
         {'timestamp': datetime | None, 'number of data points': int}
         """

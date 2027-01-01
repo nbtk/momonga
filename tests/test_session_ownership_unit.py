@@ -34,6 +34,31 @@ def _until(condition, seconds=10):
         time.sleep(0.01)
 
 
+def _waiting_its_turn(mo, call):
+    """Run it in a thread, and come back once it has found the lock taken."""
+    lock, waiting = mo._reopen_lock, threading.Event()
+
+    class Watched:
+        def acquire(self, blocking=True):
+            if blocking:
+                waiting.set()
+            return lock.acquire(blocking=blocking)
+
+        def release(self):
+            lock.release()
+
+        __enter__ = acquire
+
+        def __exit__(self, *_exc):
+            lock.release()
+
+    mo._reopen_lock = Watched()
+    th, out = _in_thread(call)
+    if not waiting.wait(5):
+        raise AssertionError('it did not have to wait')
+    return th, out
+
+
 def _in_thread(call):
     out = []
 
@@ -254,8 +279,7 @@ class TestTheLastWordIsTheLastCall(_WithAModule, TimeBoxedTestCase):
         module.hook = lambda name: '' if name == 'SKSCAN' else None
         first, first_out = _in_thread(mo.reopen)
         _until(lambda: module.count('SKSCAN') == 2)
-        second, second_out = _in_thread(mo.reopen)
-        time.sleep(0.1)
+        second, second_out = _waiting_its_turn(mo, mo.reopen)
         module.hook = None
 
         mo.close()
@@ -326,8 +350,7 @@ class TestTheLastWordIsTheLastCall(_WithAModule, TimeBoxedTestCase):
         module.hook = slowly
         first, first_out = _in_thread(mo.open)
         _until(lambda: module.count('SKSCAN') == 1)
-        second, second_out = _in_thread(mo.open)
-        time.sleep(0.1)
+        second, second_out = _waiting_its_turn(mo, mo.open)
         held.set()
         first.join(10)
         second.join(10)
@@ -398,7 +421,7 @@ class TestWhatOthersSeeWhileTheSessionIsRebuilt(_WithAModule, TimeBoxedTestCase)
         _, mo = self._recovering()
         mo.reopen_delays = None
 
-        with self.assertRaises(MomongaNeedToReopen):
+        with self.assertRaisesRegex(MomongaNeedToReopen, 'in progress'):
             mo.get_instantaneous_power()
 
     def test_a_reader_waits_as_long_as_it_said_it_would(self):
@@ -518,8 +541,7 @@ class TestTheSessionIsRebuiltOnlyOnce(_WithAModule, TimeBoxedTestCase):
         module.hook = slowly
         first, first_out = _in_thread(mo.reopen)
         _until(lambda: module.count('SKSCAN') == 2)
-        second, second_out = _in_thread(mo.reopen)
-        time.sleep(0.1)
+        second, second_out = _waiting_its_turn(mo, mo.reopen)
         held.set()
         first.join(10)
         second.join(10)
@@ -542,8 +564,7 @@ class TestTheSessionIsRebuiltOnlyOnce(_WithAModule, TimeBoxedTestCase):
         module.hook = slowly
         first, first_out = _in_thread(mo.reopen)
         _until(lambda: module.count('SKSCAN') == 2)
-        second, second_out = _in_thread(mo.reopen)
-        time.sleep(0.1)
+        second, second_out = _waiting_its_turn(mo, mo.reopen)
         held.set()
         first.join(10)
         module.pan_found = True

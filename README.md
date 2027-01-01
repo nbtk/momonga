@@ -29,7 +29,7 @@ $ pip install momonga
 ```
 
 # Simple Example
-下記のコードはPANAセッションを確立し、瞬時電力計測値を取得して表示する。既定値ではPANのスキャンに最大で約2分、PANAセッションの確立に最大で約２分かかる（`scan_retries`、`join_retries`で変わる）。
+下記のコードはPANAセッションを確立し、瞬時電力計測値を取得して表示する。既定値ではPANのスキャンに最大で約2分、PANAセッションの確立に最大で約2分かかる（`scan_retries`、`join_retries`で変わる）。
 BルートID、パスワード、デバイスファイルへのパスは適宜変更すること。
 ```python3
 import momonga
@@ -122,7 +122,7 @@ with momonga.Momonga(rbid, pwd, dev) as mo:
 ```
 
 # Exception
-主な例外は下記のとおり。`momonga.MomongaError`のような大文字で始まる名前はモジュール`momonga`のもの、`momonga.open()`や`momonga.xmit_timeout`のような小文字の名前は`Momonga`クラスのインスタンスのものを指す（API の節も同じ）。
+主な例外は下記のとおり。`momonga.MomongaError`のような大文字で始まる名前はモジュール`momonga`のもの、`momonga.open()`や`momonga.xmit_timeout`のような小文字の名前は`Momonga`クラスのインスタンスのものを指す（APIの節も同じ）。
 
 ## momonga.MomongaError
 Momongaが送出する例外すべての基底クラス。原因を問わず「Momonga由来の失敗」をまとめて捕まえたい場合に使う。
@@ -131,7 +131,7 @@ Momongaが送出する例外すべての基底クラス。原因を問わず「M
 `momonga.open()`を呼ぶ前や`momonga.close()`のあとにリクエストを発行したなど、使い方が誤っているときに送出される。`RuntimeError`のサブクラスでもある。再接続では直らないので、捕捉して再試行するのではなく呼び出し方を直すこと。
 
 ## momonga.MomongaValueError
-引数の値が受け付けられる範囲を外れているときに送出される。`scan_retries`に0を渡した、`reopen_delays`に負の値が入っていた、`day`に0〜99の外を渡した、といった場合。`ValueError`のサブクラスでもある。`MomongaRuntimeError`と同じく呼び出し方の誤りなので、再試行ではなく渡した値を直すこと。
+引数の値が受け付けられる範囲を外れているときに送出される。`scan_retries`に0を渡した、`reopen_delays`に負の値が入っていた、`day`に0~99の外を渡した、といった場合。`ValueError`のサブクラスでもある。`MomongaRuntimeError`と同じく呼び出し方の誤りなので、再試行ではなく渡した値を直すこと。
 
 ## momonga.MomongaConnectionFailure
 セッションが乗っている無線通信やデバイスといったインフラに問題があるときに送出される例外の基底クラス。下記の5つがこれを継承する。原因は違うが、呼び出し側の対応は「待ってから再試行する」で共通なので、個別に列挙せずこれを捕捉すればよい。
@@ -162,7 +162,7 @@ PANAセッションを確立できなかったときに送出される。Bルー
 - `MomongaSkCommandCancelled` — `momonga.close()`が実行中のSKコマンドを打ち切った
 - `MomongaSkCommandDeadlineExceeded` — SKコマンドに使える時間を使い切った
 
-この基底クラス自身も、応答が得られない、応答を待つあいだにセッションが終わった、再接続に失敗してセッションが失われている、Wi-SUNモジュールがコマンドに応答しない、といった場合に直接送出される。最後のものは`momonga.open()`の途中でも起こる。
+この基底クラス自身も、応答が得られない、応答を待つあいだにセッションが終わった、再接続に失敗してセッションが失われている、Wi-SUNモジュールがコマンドに応答しない、といった場合に直接送出される。最初と最後のものは`momonga.open()`の途中でも起こる。
 
 対になるのが`MomongaConnectionFailure`で、セッションが乗っているインフラに問題があるときに送出される。
 
@@ -183,14 +183,16 @@ SKコマンドを始める前に、そのコマンドに使える時間を使い
 `TimeoutError`を継承していないので、`asyncio.wait_for()`で自分が指定した待ち時間と取り違えることはない。
 
 ## momonga.MomongaTimeoutError
-`momonga.open()`の最初にWi-SUNモジュールの出力形式を確認するとき（`ROPT`、`WOPT`コマンド）、応答がなかったときに送出される。それ以外のコマンドに応答がないときは`MomongaNeedToReopen`になる。デバイスファイルのパスと、モジュールが正しく接続されているかを確認すること。
+`momonga.open()`の最初にWi-SUNモジュールの出力形式を確認するとき（`ROPT`、`WOPT`コマンド）、応答がなかったときに送出される。応答がないと判断するまでに約5分かかる。それ以外のコマンドに応答がないときは`MomongaNeedToReopen`になる。デバイスファイルのパスと、モジュールが正しく接続されているかを確認すること。
 
 この例外は`TimeoutError`のサブクラスでもある。Python 3.11以降`asyncio.TimeoutError`は`TimeoutError`と同じクラスなので、`await`を`asyncio.wait_for()`で囲んで`asyncio.TimeoutError`を捕捉していると、自分が指定した待ち時間が尽きた場合と区別できない。区別が必要なら`MomongaTimeoutError`を先に捕捉すること。なお`MomongaXmitTimeout`と`MomongaSkCommandBusy`は`TimeoutError`を継承していないので、この問題は起きない。
 
 ## momonga.MomongaIOError
 シリアルデバイスそのものが失敗したときに送出される。デバイスファイルが存在しない、権限がない、USBドングルが抜けた、URLの書式が誤っている、URLの接続先につながらない、といった場合。pyserialの`SerialException`やOSの`FileNotFoundError`はこの例外に包まれるので、Momongaを使う側がpyserialをimportする必要はない。`__cause__`に元の例外が入っている。
 
-この例外は`OSError`のサブクラスでもある（`IOError`は`OSError`の別名）。`reopen_delays`を指定していれば自動再接続の対象になる。
+送出されるのは主に`momonga.open()`や`momonga.reopen()`のときで、リクエストの途中でデバイスが失われた場合は`MomongaNeedToReopen`になる。
+
+この例外は`OSError`のサブクラスでもある（`IOError`は`OSError`の別名）。
 
 ## momonga.MomongaSkResponseNotExpected
 Wi-SUNモジュールの応答が読めなかったときに送出される。項目が欠けている、値が16進数として読めない、といった場合。シリアル回線のノイズや取りこぼしで起こる一過性の失敗なので、`MomongaConnectionFailure`のサブクラスであり、待ってから再試行すればよい。
@@ -242,7 +244,8 @@ while True:
                     print('no data' if res is None else '%0.1fW' % res)
                 time.sleep(60)
     except momonga.MomongaNeedToReopen as e:
-        # the session is gone; a new one is worth having at once
+        # the session is gone, or came up and never answered - which took
+        # minutes to find out. A new one is worth having at once
         print('%s: %s' % (type(e).__name__, e), file=sys.stderr)
     except momonga.MomongaConnectionFailure as e:
         # the module, the port or the radio is not answering
@@ -282,6 +285,7 @@ with momonga.Momonga(rbid, pwd, dev, reopen_delays=backoff,
 下記のイベントが発生したときMomongaはスマートメーターに対するコマンドの送信をブロッキングする。
 1. PANAセッションのライフタイムが尽きたあと、または再認証に失敗したあと、セッションが回復するまでのあいだ
 2. 送信データ量が規定値に達しWi-SUNモジュールが送信制限しているとき
+3. PANAセッションが終了したとき。回復しなければ`momonga.xmit_timeout`まで待って`MomongaXmitTimeout`になる
 
 したがって開発者はデータ設定または取得関数を呼び出したあと即座に応答が返ってこない可能性を考慮すること。
 
@@ -374,6 +378,8 @@ momonga.Momonga(rbid, pwd, dev, join_retries=15)
 ## momonga.xmit_retries
 ひとつのリクエストを送信する回数の上限。最初の1回を含み、Wi-SUNモジュールが送信に失敗した回も数える。1以上。使い切ると`MomongaNeedToReopen`を送出する。既定値は12。
 
+Wi-SUNモジュールが送信コマンドそのものを`FAIL`で拒否した場合はこの回数とは別で、3秒おきに3回まで試み、それでも受け付けられなければ`MomongaNeedToReopen`を送出する。
+
 ## momonga.recv_timeout
 1回の送信に対して応答を待つ秒数。超えると、新しいトランザクションIDを付けて送り直す。0より大きい数値か`None`を指定する。既定値は`None`で、アプリケーション通信インタフェース仕様書が定める最短の時間だけ待つ。
 
@@ -387,12 +393,12 @@ momonga.Momonga(rbid, pwd, dev, join_retries=15)
 ## momonga.xmit_timeout
 ひとつのリクエストが送信権を得るまでに待つ秒数の上限。送信ブロッキングが続いてこの秒数を超えると`MomongaXmitTimeout`を送出する。`MomongaNeedToReopen`のサブクラスなので、`reopen_delays`を指定していれば自動再接続の対象になる。既定値は300。
 
-この上限はリクエスト全体に対して1回分で、`momonga.xmit_retries`の回数だけ繰り返されることはない。0以上の数値を指定すること。Wi-SUNモジュールがパケットを受け付けるまでの時間も含むので、`0`を指定すると何も送信できず、すべてのリクエストが失敗する。`None`は指定できない。できるだけ長く待つ場合は`3600`を指定すること。送信ブロッキングの解除を待つ時間は、これより大きな値を指定しても1時間が上限になる。
+この上限はリクエスト全体に対して1回分で、`momonga.xmit_retries`の回数だけ繰り返されることはない。0以上の数値を指定すること。Wi-SUNモジュールがパケットを受け付けるまでの時間も含むので、`0`を指定すると何も送信できず、すべてのリクエストが失敗する。`None`は指定できない。できるだけ長く待つ場合は`3600`を指定すること。送信ブロッキングの解除を待つ時間は、これより大きな値を指定しても1時間が上限で、そのときは`MomongaNeedToReopen`になる。
 
 `momonga.open()`が内部で発行するリクエスト（積算電力量の単位と係数の取得）にも同じ上限が適用される。PANのスキャンとPANAセッションの確立は対象外なので、影響を受けるのはこの2リクエストだけである。
 
 ## momonga.internal_xmit_interval
-Momongaが続けて送信するときに空ける秒数。既定値は5。
+Momongaが続けて送信するときに空ける秒数。0以上。既定値は5。
 
 使われるのは次の2箇所。
 
@@ -406,7 +412,7 @@ Momongaが続けて送信するときに空ける秒数。既定値は5。
 e.g.
 ```python3
 mo = momonga.Momonga(rbid, pwd, dev)
-mo.recv_timeout = 90  # longer, for a meter that answers slowly
+mo.recv_timeout = 90  # longer than either default, for a meter that answers slowly
 mo.xmit_retries = 3   # give up sooner and let reopen_delays rebuild the session
 mo.xmit_timeout = 300 # give up after five minutes of blocked transmission
 ```
@@ -432,9 +438,9 @@ PANAセッションを終了し、デバイスを解放する。すでに閉じ�
 ## momonga.reopen()
 PANAセッションを一度終了し、張り直す。`MomongaNeedToReopen`を受け取ったあとに手動で再接続するときに使う。`reopen_delays`を指定している場合は自動で呼ばれるので、通常は直接呼ぶ必要はない。
 
-再接続のあいだ`momonga.is_open`はFalseになる。この間に他のスレッドから発行されたリクエストは`MomongaNeedToReopen`となり、`reopen_delays`を指定していれば、そのリクエスト自身の待機列に従って再試行される。その時点で再接続が済んでいれば、新しいセッションをそのまま使う。`momonga.get_notification()`は`timeout`の範囲で再接続の完了を待ってから、新しいセッションの通知を返す。複数のスレッドが同時に呼んだ場合、再接続は1回だけ行われる。
+再接続のあいだ`momonga.is_open`はFalseになる。この間に他のスレッドから発行されたリクエストは`MomongaNeedToReopen`となり、`reopen_delays`を指定していれば、そのリクエスト自身の待機列に従って再試行される。その時点で再接続が済んでいれば、新しいセッションをそのまま使う。`momonga.get_notification()`は`timeout`の範囲で再接続の完了を待ってから、新しいセッションの通知を返す。複数のスレッドが同時に呼んだ場合、あとの呼び出しは先の再接続を待ち、それが成功していれば何もせずに戻る。再接続が始まる前から通知を待っていた`momonga.get_notification()`は、すぐに`None`を返す。
 
-`reopen_delays`による再接続が次の試行を待っているあいだも、他のスレッドからの見え方は同じである。
+`reopen_delays`による再接続が失敗して次の試行を待っているあいだも、他のスレッドからの見え方は同じである。最初の試行を待つあいだは元のセッションがまだ開いているので、他のスレッドのリクエストはそのセッションで送信される。
 ### Arguments
 - Void
 ### Return Value
@@ -443,7 +449,7 @@ PANAセッションを一度終了し、張り直す。`MomongaNeedToReopen`を�
 ## momonga.is_open / momonga.energy_unit / momonga.energy_coefficient
 読み出し用の属性。
 
-- `momonga.is_open`: セッションが開いているか（`bool`）。`momonga.open()`が積算電力量の単位と係数を取得し終えたときに`True`になる。電波の途絶などでセッションが失われても、次のリクエストが失敗するまでは`True`のままになる
+- `momonga.is_open`: セッションが開いているか（`bool`）。`momonga.open()`が積算電力量の単位と係数を取得し終えたときに`True`になる。電波の途絶などでセッションが失われても、`close()`か再接続が行われるまでは`True`のままになる。リクエストが`MomongaNeedToReopen`で失敗しても`False`にはならないので、通信できるかどうかの判定には使えない
 - `momonga.energy_unit`: 積算電力量の単位（`int | float`）。`momonga.open()`が取得する
 - `momonga.energy_coefficient`: 積算電力量の係数（`int`）。`momonga.open()`が取得する。スマートメーターが係数（EPC: 0xD3）をサポートしていないときは1。サポートしているのに取得できなかったときは、`momonga.open()`が`MomongaNeedToReopen`を送出する
 
@@ -453,9 +459,9 @@ PANAセッションを一度終了し、張り直す。`MomongaNeedToReopen`を�
 - `momonga.lqi`: 受信品質を表す0-255の値（`int`）
 - `momonga.rssi`: 受信電力（`float`、dBm）。`0.275 × lqi - 104.27`で算出。この式はROHM社の資料によるもので、他社製のWi-SUNモジュールでは未検証
 
-`momonga.open()`を実行した直後や、まだ一度もパケットが届いていないあいだは両方とも`None`。BP35A1系のWi-SUNモジュールやUDG-1-WSNEはERXUDPに受信品質を含めないため、その場合も`None`のままになる。
+`momonga.open()`を呼ぶ前は両方とも`None`。`momonga.open()`が積算電力量の単位と係数を取得するので、戻ったときにはその応答の値が入っている。BP35A1系のWi-SUNモジュールやUDG-1-WSNEはERXUDPに受信品質を含めないため、その場合は`None`のままになる。
 
-セッションを張り直すと`None`に戻る。
+セッションを張り直すときにいったん`None`に戻り、新しいセッションで届いたパケットの値になる。
 
 e.g.
 ```python3
@@ -478,7 +484,7 @@ with momonga.Momonga(rbid, pwd, dev) as mo:
 ### Arguments
 - Void
 ### Return Value
-- str: スマートメーターの設置場所。末尾の数字は場所番号で、0は番号が未設定であることを表す。設置者が独自に定義した値（0x80～0xFE）は`'user defined: 80'`のように16進数のコードで、将来のために予約された値は`'not implemented'`で返す
+- str: スマートメーターの設置場所。末尾の数字は場所番号で、0は番号が未設定であることを表す。設置者が独自に定義した値（0x80~0xFE）は`'user defined: 80'`のように16進数のコードで、将来のために予約された値は`'not implemented'`で返す
 
 e.g.
 ```python3
@@ -637,7 +643,7 @@ e.g.
 注意: 収集日時はスマートメーター側で設定されたものではなくMomonga自身が設定しているため、実行中に日を跨ぐと収集日時に齟齬が生じる可能性がある。
 
 ## momonga.set_day_for_historical_data_1(day: int = 0)
-積算履歴収集日1を設定する。
+積算履歴収集日1を設定する。`request_to_get()`で履歴1を取得するときに使う。`get_historical_cumulative_energy_1()`は引数の`day`で設定し直すので、この設定は上書きされる。
 ### Arguments
 - day: 積算履歴収集日 0~99 (0: 当日、1~99: 何日前か)
 ### Return Value
@@ -686,10 +692,10 @@ e.g.
 ## momonga.get_historical_cumulative_energy_2(timestamp: datetime.datetime | None = None, num_of_data_points: int = 12)
 積算履歴収集日時、収集コマ数ならびに積算電力量の計測結果履歴を、正・逆 30 分毎のデータで過去最大6時間分取得する。
 ### Arguments
-- timestamp: 収集日時 (Noneのときは現時刻)
+- timestamp: 収集日時 (Noneのときは現時刻)。分は0分または30分に切り捨てられる
 - num_of_data_points: 収集コマ数 1~12
 ### Return Value
-- list: 収集日時と正方向および逆方向の積算電力量(kWh)
+- list: 収集日時と正方向および逆方向の積算電力量(kWh)。新しい順に並ぶ
 
 e.g.
 ```python3
@@ -699,7 +705,7 @@ e.g.
 ```
 
 ## momonga.set_time_for_historical_data_2(timestamp: datetime.datetime, num_of_data_points: int = 12)
-積算履歴収集日時ならびに収集コマ数を設定する。
+積算履歴収集日時ならびに収集コマ数を設定する。`request_to_get()`で履歴2を取得するときに使う。`get_historical_cumulative_energy_2()`は引数の値で設定し直すので、この設定は上書きされる。
 ### Arguments
 - timestamp: 収集日時
 - num_of_data_points: 収集コマ数 1~12
@@ -725,7 +731,7 @@ e.g.
 - timestamp: 収集日時 (Noneのときは現時刻)
 - num_of_data_points: 収集コマ数 1~10
 ### Return Value
-- list: 収集日時と正方向および逆方向の積算電力量(kWh)
+- list: 収集日時と正方向および逆方向の積算電力量(kWh)。新しい順に並ぶ
 
 e.g.
 ```python3
@@ -735,7 +741,7 @@ e.g.
 ```
 
 ## momonga.set_time_for_historical_data_3(timestamp: datetime.datetime, num_of_data_points: int = 10)
-積算履歴収集日時ならびに収集コマ数を設定する。
+積算履歴収集日時ならびに収集コマ数を設定する。`request_to_get()`で履歴3を取得するときに使う。`get_historical_cumulative_energy_3()`は引数の値で設定し直すので、この設定は上書きされる。
 ### Arguments
 - timestamp: 収集日時
 - num_of_data_points: 収集コマ数 1~10
@@ -756,7 +762,7 @@ e.g.
 ```
 
 ## momonga.request_to_set(day_for_historical_data_1: dict | None = None, time_for_historical_data_2: dict | None = None, time_for_historical_data_3: dict | None = None)
-複数のEchonetプロパティを一括設定するためのインタフェース。指定した引数だけが1回のリクエストにまとめられる。すべてNoneのときは何も送信しない。
+複数のECHONETプロパティを一括設定するためのインタフェース。指定した引数だけが1回のリクエストにまとめられる。すべてNoneのときは何も送信しない。
 ### Arguments
 - day_for_historical_data_1: `momonga.set_day_for_historical_data_1()`に渡す引数
 - time_for_historical_data_2: `momonga.set_time_for_historical_data_2()`に渡す引数
@@ -777,10 +783,11 @@ with momonga.Momonga(rbid, pwd, dev) as mo:
 ```
 
 ## momonga.request_to_get(properties: set[EchonetPropertyCode])
-複数のEchonetプロパティを一括取得するためのインタフェース。1回のリクエストにまとめて送信する。空の集合を渡すと何も送信せず、空の辞書を返す。
+複数のECHONETプロパティを一括取得するためのインタフェース。1回のリクエストにまとめて送信する。空の集合を渡すと何も送信せず、空の辞書を返す。
 
 - スマートメーターが一度に受け付けるプロパティの数には上限がある。仕様がスマートメーターに求めるのは、APPENDIXのRelease R以降に対応する機種で7つまでの対応である。それより前の機種では、もっと少ないことがある。超えると`MomongaResponseNotPossible`になる
 - 積算電力量計測値履歴（EPC: 0xE2/0xE4/0xEC/0xEE）は、他のプロパティとまとめて取得できないスマートメーターがある。履歴は、そのときスマートメーターに設定されている収集日または収集日時のものが返る。未設定のときは各コマの収集日時がNoneになる
+- `EchonetPropertyCode`にないコードを渡すと`MomongaRuntimeError`を送出する
 ### Arguments
 - properties: EchonetPropertyCodeの集合
 ### Return Value
@@ -813,7 +820,7 @@ with momonga.Momonga(rbid, pwd, dev) as mo:
 ### Return Value
 - Notification | None: 通知データ。タイムアウト時はNone。待っているあいだにセッションが終わったときや、受信した通知が壊れていたときも、`timeout`を待たずにNoneを返す
 
-`Notification`は`TypedDict`で、キーは`'esv'`（`EchonetServiceCode`）と`'properties'`（EPCと値の辞書）の2つ。実体は`dict`なので、そのまま添字で読める。
+`Notification`（`momonga.Momonga.Notification`）は`TypedDict`で、キーは`'esv'`（`EchonetServiceCode`）と`'properties'`（EPCと値の辞書）の2つ。実体は`dict`なので、そのまま添字で読める。
 
 ```python3
 {'esv': momonga.EchonetServiceCode.inf,
@@ -842,7 +849,7 @@ with momonga.Momonga(rbid, pwd, dev) as mo:
 # AsyncMomonga
 `AsyncMomonga`は`Momonga`の全メソッドを`asyncio`で利用できるラッパークラスである。`Momonga`のブロッキング処理はインスタンスごとに持つスレッドプールで実行されるため、イベントループをブロックしない。プロセスで共有されるデフォルトのexecutorは使わない。
 
-スレッドプールは4つに分かれている。`get_notification()`と`notifications()`、`open()`と`reopen()`、`close()`がそれぞれ専用プールを使い、それ以外のメソッドは汎用プールを使う。リクエストが何本詰まっていても、通知の`timeout`が守られ、セッションの開閉が待たされないようにするため、また`close()`が、自分が終わらせるべき`open()`や`reopen()`を待つことにならないようにするためである。専用プールはそれぞれワーカーを2本持つ。1本は実行中の呼び出し用、もう1本は、キャンセルされて誰も待っていない呼び出しが次の呼び出しを塞がないための予備。
+スレッドプールは4つに分かれている。`get_notification()`と`notifications()`、`open()`と`reopen()`、`close()`がそれぞれ専用プールを使い、それ以外のメソッドは汎用プールを使う。リクエストが何本詰まっていても、通知の読み取りもセッションの開閉も待たされないようにするため、また`close()`が、自分が終わらせるべき`open()`や`reopen()`を待つことにならないようにするためである。専用プールはそれぞれワーカーを2本持つ。通知の読み取りを3つ以上同時に走らせると、3つ目からは`timeout`を超えて待つことがある。1本は実行中の呼び出し用、もう1本は、キャンセルされて誰も待っていない呼び出しが次の呼び出しを塞がないための予備。
 
 スレッドプールを停止するのは`async with`文を抜けるときだけである。抜けたあとのインスタンスは再利用できない。
 
@@ -851,7 +858,7 @@ with momonga.Momonga(rbid, pwd, dev) as mo:
 `AsyncMomonga.close()`はスマートメーターとのセッションを閉じるだけで、スレッドプールはそのまま残る。`close()`のあとに`open()`を呼んで使い続けられるのはこのためである。`async with`を使わずに`open()`と`close()`だけで使う場合、スレッドプールはプロセスが終わるまで残るが、ワーカーはアイドル状態なのでプロセスの終了を妨げない。
 
 ## Note: awaitをキャンセルしても処理は止まらない
-`asyncio.wait_for()`やタスクのキャンセルで待つのをやめても、スレッドプールで動いている`Momonga`の処理は最後まで走り続ける。実行中のSKコマンドを途中で捨てるとWi-SUNモジュールの応答とコマンド列が同期を失うため、途中で止める手段は用意していない。
+`asyncio.wait_for()`やタスクのキャンセルで待つのをやめても、スレッドプールで動いている`Momonga`の処理は最後まで走り続ける。実行中のSKコマンドを途中で捨てるとWi-SUNモジュールの応答とコマンド列が同期を失うため、キャンセルで途中で止めることはできない。止めるには`close()`でセッションごと終わらせる。
 
 放棄された処理はそのリクエストが終わるまで汎用プールの枠を占有する。占有時間は`Momonga`側の設定で決まる。
 
@@ -901,14 +908,14 @@ async def main():
 ```
 
 ## async AsyncMomonga.get_notification(timeout: int | float | None = None)
-同期版`get_notification()`と同じ動作。タイムアウト時は`None`を返す。
+スマートメーターからの通知を受け取る。タイムアウト時は`None`を返す。同期版と違い、受信した通知が壊れていても`timeout`まで待ち続ける。待っているあいだにセッションが終わったときは`None`ではなく例外になり、`close()`によるものなら`MomongaRuntimeError`、セッションが失われたのなら`MomongaNeedToReopen`を送出する。
 
 ## Other Methods
 `Momonga`の全メソッドに対応する`async`版が定義されている。`await mo.メソッド名()`の形式で呼び出せる。
 
-## Feedback
+# Feedback
 イシュー報告、プルリクエスト、コメント等、なんでもよいのでフィードバックを歓迎する。星をもらうと開発が活発になる。<br>
 Questions, suggestions, and comments are welcome! Please feel free to write in English.
 
-## Credits
+# Credits
 This project was originally developed during my time at BitMeister Inc., with support and resources generously provided by the company. I am really thankful for the people and the environment that helped make it happen. It is now maintained independently.

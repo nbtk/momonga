@@ -111,6 +111,43 @@ class TestThreadsDoNotTradeDays(_AMeterWithOneChoice):
         self.assertEqual(wrong, [])
 
 
+class TestNobodyChoosesWhileAnotherReads(_AMeterWithOneChoice):
+
+    def _wait_for_each_other(self, read, choose):
+        reading, go_on, chosen = threading.Event(), threading.Event(), threading.Event()
+        real = self._get
+
+        def get(reqs):
+            reading.set()
+            go_on.wait(5)
+            return real(reqs)
+
+        self.mo._request_to_get = get
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        self.assertTrue(reading.wait(5))
+        threading.Thread(target=lambda: (choose(), chosen.set()), daemon=True).start()
+        in_between = chosen.wait(0.2)
+        go_on.set()
+        reader.join(5)
+        self.assertFalse(in_between)
+        self.assertTrue(chosen.wait(5))
+
+    def test_it_waits_until_the_history_has_been_read(self):
+        mo, self.leading = self.mo, NOON_EDT
+        reads = {1: lambda: mo.get_historical_cumulative_energy_1(1),
+                 2: lambda: mo.get_historical_cumulative_energy_2(NOON, 1),
+                 3: lambda: mo.get_historical_cumulative_energy_3(NOON, 1)}
+        chooses = {'day': lambda: mo.set_day_for_historical_data_1(4),
+                   'several': lambda: mo.request_to_set(day_for_historical_data_1={'day': 4}),
+                   'time 2': lambda: mo.set_time_for_historical_data_2(NOON, 1),
+                   'time 3': lambda: mo.set_time_for_historical_data_3(NOON, 1)}
+        for history, read in reads.items():
+            for what, choose in chooses.items():
+                with self.subTest(history=history, choosing=what):
+                    self._wait_for_each_other(read, choose)
+
+
 class TestNothingHasBeenChosenYet(TimeBoxedTestCase):
     """The values the meter starts out with, appendix release R 3.3.25."""
 

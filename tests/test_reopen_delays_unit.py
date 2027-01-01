@@ -1,3 +1,4 @@
+import time
 import unittest
 from unittest.mock import patch
 
@@ -54,6 +55,39 @@ class TestReopenDelays(TimeBoxedTestCase):
                     momonga.momonga.EchonetServiceCode.get,
                     [],
                 )
+
+
+class TestTheDelayIsWaitedOut(TimeBoxedTestCase):
+    """The tests above stand in for the wait, so this is the only one that would
+    see it come back at once - a reconnect with no back-off at all."""
+
+    def _timed(self, delay):
+        mo = momonga.Momonga('', '', '/dev/ttyUSB0')
+        started = time.monotonic()
+        with mo._until_closed():
+            closed = mo._closed_during(delay)
+        return closed, time.monotonic() - started
+
+    def test_in_full(self):
+        for delay in (0.2, 1.3):        # within one slice, and over more than one
+            with self.subTest(delay=delay):
+                closed, took = self._timed(delay)
+                self.assertFalse(closed)
+                self.assertGreaterEqual(took, delay - 0.01)
+
+    def test_none_at_all(self):
+        self.assertLess(self._timed(0)[1], 0.5)
+
+    def test_between_the_attempts_of_a_recovery(self):
+        mo = momonga.Momonga('', '', '/dev/ttyUSB0', reopen_delays=[0.1, 0.2])
+        at = []
+        with patch.object(mo, '_request', side_effect=momonga.MomongaNeedToReopen('lost')), \
+             patch.object(mo, '_reopen_once', lambda _failed: at.append(time.monotonic())):
+            started = time.monotonic()
+            with self.assertRaises(momonga.MomongaNeedToReopen):
+                mo._request_to_get([])
+        self.assertGreaterEqual(at[0] - started, 0.09)
+        self.assertGreaterEqual(at[1] - at[0], 0.19)
 
 
 if __name__ == '__main__':

@@ -60,7 +60,7 @@ def manual_recovery():
         except momonga.MomongaNeedToReopen as e:
             report(e)  # the session is gone; a new one is worth having
         except momonga.MomongaConnectionFailure as e:
-            report(e)  # the module, the port or the radio is not
+            report(e)  # the module, the port or the radio is not answering
             time.sleep(CONNECT_RETRY_DELAY)
 
 

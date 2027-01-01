@@ -72,6 +72,9 @@ class DocstringTestCase(unittest.TestCase):
             counterpart = getattr(Momonga, name, None)
             if counterpart is None or isinstance(obj, property):
                 continue
+            if name == 'get_notification':  # the one that does not just delegate
+                self.assertNotEqual(_own_doc(obj), _own_doc(counterpart))
+                continue
             with self.subTest(member=name):
                 self.assertEqual(_own_doc(obj), _own_doc(counterpart))
             mirrored += 1
