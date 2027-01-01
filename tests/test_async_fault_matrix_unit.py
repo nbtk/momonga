@@ -114,7 +114,7 @@ class _Rig:
             tasks = [asyncio.ensure_future(amo.get_instantaneous_power())
                      for _ in range(n)]
         elif lane == 'read':
-            self._block_first(amo._sync, '_read_notification', 1)
+            self._block_first(amo._sync, 'get_notification', 1)
             tasks = [asyncio.ensure_future(amo.get_notification(timeout=30))]
         else:
             self._block_first(amo._sync, 'open', 1)

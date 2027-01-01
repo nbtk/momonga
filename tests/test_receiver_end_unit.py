@@ -1,0 +1,149 @@
+"""
+Everybody waiting on a session hears that it is over.
+
+Run:
+  python -m unittest tests/test_receiver_end_unit.py -v
+"""
+import threading
+import time
+import unittest
+from unittest.mock import MagicMock, patch
+
+from momonga.momonga import Momonga
+from momonga.momonga_device import BP35C2Strategy
+from momonga.momonga_exception import (MomongaNeedToReopen, MomongaSkJoinFailure)
+from momonga.momonga_session_manager import MomongaSessionManager
+from momonga.momonga_sk_wrapper import PUBLISHER_STOPPED
+from tests._timebox import TimeBoxedTestCase
+
+ADDR = 'FE80:0000:0000:0000:0000:0000:0000:0001'
+
+
+def _make_sm():
+    sm = MomongaSessionManager('', '', '/dev/ttyUSB0')
+    sm.smart_meter_addr = ADDR
+    sm.session_established = True
+    sm.skw = MagicMock()
+    sm.skw.subscribers = {}
+    sm.skw.device_strategy = BP35C2Strategy()
+    return sm
+
+
+def _start_receiver(sm):
+    sm._receiver_th = threading.Thread(target=sm._receiver, daemon=True)
+    sm._receiver_th.start()
+
+
+class TestEveryWaiterHearsIt(TimeBoxedTestCase):
+
+    def test_all_readers_of_notifications(self):
+        sm = _make_sm()
+        mo = Momonga('', '', '/dev/ttyUSB0')
+        mo.is_open, mo.session_manager = True, sm
+        readers = [threading.Thread(target=mo.get_notification, daemon=True) for _ in range(3)]
+        for r in readers:
+            r.start()
+        time.sleep(0.05)
+
+        sm.close()
+        for r in readers:
+            r.join(3)
+
+        self.assertEqual([r.is_alive() for r in readers], [False] * 3)
+
+    def test_a_sender_waiting_at_the_gate(self):
+        sm = _make_sm()
+        _start_receiver(sm)
+        sm._close_session_gate()
+        out = []
+
+        def send():
+            try:
+                sm.xmitter(b'\x00', timeout=60)
+            except Exception as e:
+                out.append(e)
+
+        sender = threading.Thread(target=send, daemon=True)
+        sender.start()
+        time.sleep(0.05)
+        sm._pkt_sbsc_q.put(PUBLISHER_STOPPED)
+        sender.join(3)
+
+        self.assertIsInstance(out[0], MomongaNeedToReopen)
+        sm.skw.sksendto.assert_not_called()
+
+    def test_a_request_waiting_for_its_answer(self):
+        sm = _make_sm()
+        mo = Momonga('', '', '/dev/ttyUSB0')
+        mo.is_open, mo.session_manager = True, sm
+        _start_receiver(sm)
+        started = time.monotonic()
+        threading.Timer(0.1, lambda: sm._pkt_sbsc_q.put(PUBLISHER_STOPPED)).start()
+
+        with self.assertRaises(MomongaNeedToReopen):
+            mo.get_instantaneous_power()
+
+        self.assertLess(time.monotonic() - started, 3)
+
+
+class TestARejoinThatStartsWithoutAnExpiry(TimeBoxedTestCase):
+
+    def test_senders_wait_for_it_instead_of_failing(self):
+        sm = _make_sm()
+        joining, held = threading.Event(), threading.Event()
+        self.addCleanup(held.set)
+
+        def skjoin(*_args, **_kwargs):
+            joining.set()
+            held.wait(10)
+            sm._pkt_sbsc_q.put('EVENT 25 %s 0' % ADDR)
+
+        sm.skw.skjoin = skjoin
+        _start_receiver(sm)
+        sm._pkt_sbsc_q.put('EVENT 24 %s 0' % ADDR)
+        self.assertTrue(joining.wait(5))
+
+        sender = threading.Thread(target=lambda: sm.xmitter(b'\x00', timeout=20), daemon=True)
+        sender.start()
+        time.sleep(0.1)
+        sm.skw.sksendto.assert_not_called()
+        held.set()
+        sender.join(5)
+
+        sm.skw.sksendto.assert_called_once()
+
+    def test_one_that_fails_is_reported(self):
+        sm = _make_sm()
+        sm.skw.skjoin.side_effect = MomongaSkJoinFailure('no')
+        _start_receiver(sm)
+        sm._pkt_sbsc_q.put('EVENT 24 %s 0' % ADDR)
+        sm._receiver_th.join(5)
+        with self.assertRaises(MomongaNeedToReopen):
+            sm.xmitter(b'\x00', timeout=20)
+
+
+class TestClosingFromTwoThreads(TimeBoxedTestCase):
+
+    def test_they_do_not_trip_over_each_other(self):
+        for _ in range(20):
+            sm = _make_sm()
+            _start_receiver(sm)
+            failed = []
+
+            def close(sm=sm, failed=failed):
+                try:
+                    sm.close()
+                except Exception as e:
+                    failed.append(e)
+
+            threads = [threading.Thread(target=close, daemon=True) for _ in range(4)]
+            with patch('momonga.momonga_session_manager.logger'):
+                for th in threads:
+                    th.start()
+                for th in threads:
+                    th.join(5)
+            self.assertEqual(failed, [])
+
+
+if __name__ == '__main__':
+    unittest.main()

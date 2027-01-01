@@ -108,7 +108,10 @@ class TestEveryGetterReturnsWhatItSaysItDoes(TimeBoxedTestCase):
 
     @staticmethod
     def _answering(edt):
-        mo = Momonga.__new__(Momonga)
+        mo = Momonga('', '', '/dev/ttyUSB0')
+        # the canned history is of whatever day it is; that it is checked
+        # against the day asked for is test_history_choice_unit's business
+        mo._check_history = lambda *_args: None
         mo.is_open = True
         mo.energy_unit = 1
         mo.energy_coefficient = 1

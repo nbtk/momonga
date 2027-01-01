@@ -76,7 +76,7 @@ class TestClosingIsNotQueuedBehindRequests(_JammedGeneralPool):
 class TestReadingNotificationsIsNotQueuedBehindRequests(_JammedGeneralPool):
 
     async def test_a_notification_read_still_runs(self):
-        self.amo._sync._read_notification.return_value = {'esv': 0x73}
+        self.amo._sync.get_notification.return_value = {'esv': 0x73}
 
         got = await asyncio.wait_for(self.amo.get_notification(timeout=2), 5)
 
@@ -95,14 +95,14 @@ class TestADeadReadDoesNotHoldTheNextOne(TimeBoxedAsyncTestCase):
                                   amo._life_executor)])
 
         # the first read wedges; it is shielded, so it keeps its worker
-        amo._sync._read_notification.side_effect = lambda *a: release.wait(30)
+        amo._sync.get_notification.side_effect = lambda *a: release.wait(30)
         abandoned = asyncio.ensure_future(amo.get_notification(timeout=10))
         await asyncio.sleep(0.3)
         abandoned.cancel()
         await asyncio.gather(abandoned, return_exceptions=True)
 
-        amo._sync._read_notification.side_effect = None
-        amo._sync._read_notification.return_value = {'esv': 0x73}
+        amo._sync.get_notification.side_effect = None
+        amo._sync.get_notification.return_value = {'esv': 0x73}
         got = await asyncio.wait_for(amo.get_notification(timeout=2), 5)
 
         self.assertEqual(got, {'esv': 0x73})

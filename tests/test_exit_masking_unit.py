@@ -46,8 +46,7 @@ class _SessionManager:
 class _ExitTestCase(TimeBoxedTestCase):
 
     def _momonga(self, close_error=None):
-        mo = Momonga.__new__(Momonga)
-        mo.is_open = False
+        mo = Momonga('', '', '/dev/ttyUSB0')
         mo.session_manager = _SessionManager(close_error)
         # the real open() goes on to read properties off a meter
         self.enterContext(patch.object(
@@ -128,7 +127,6 @@ class TestTheAsyncWrapperKeepsItToo(TimeBoxedAsyncTestCase):
     async def _momonga(self, close_error=None):
         from momonga.momonga_async import AsyncMomonga
         amo = AsyncMomonga('', '', '/dev/ttyUSB0')
-        amo._sync = Momonga.__new__(Momonga)
         amo._sync.is_open = True
         amo._sync.session_manager = _SessionManager(close_error)
         self.enterContext(patch.object(

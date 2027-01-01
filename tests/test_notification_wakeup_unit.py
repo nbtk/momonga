@@ -120,7 +120,7 @@ class TestReopenWakesTheReader(TimeBoxedTestCase):
                 mo.reopen()
 
         started = time.monotonic()
-        with self.assertRaises(MomongaRuntimeError):
+        with self.assertRaises(MomongaNeedToReopen):  # lost, not misused
             mo.get_notification(timeout=5)
         self.assertLess(time.monotonic() - started, 1)  # not waited out
 

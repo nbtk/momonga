@@ -20,7 +20,7 @@ class TestReopenDelays(TimeBoxedTestCase):
 
         with patch.object(self.instance, '_request', side_effect=fake_request), \
                 patch.object(self.instance, 'reopen') as reopen_mock, \
-                patch('momonga.momonga.time.sleep') as sleep_mock:
+                patch.object(self.instance, '_closed_during', return_value=False) as sleep_mock:
             result = self.instance._request_with_recovery(
                 momonga.momonga.EchonetServiceCode.get,
                 [],
@@ -34,7 +34,7 @@ class TestReopenDelays(TimeBoxedTestCase):
     def test_request_raises_after_delays_exhausted(self) -> None:
         with patch.object(self.instance, '_request', side_effect=momonga.MomongaNeedToReopen('still failing')), \
                 patch.object(self.instance, 'reopen') as reopen_mock, \
-                patch('momonga.momonga.time.sleep') as sleep_mock:
+                patch.object(self.instance, '_closed_during', return_value=False) as sleep_mock:
             with self.assertRaises(momonga.MomongaNeedToReopen):
                 self.instance._request_with_recovery(
                     momonga.momonga.EchonetServiceCode.get,

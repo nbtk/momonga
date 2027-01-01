@@ -1,13 +1,15 @@
 import datetime
 import builtins
+import contextlib
 import logging
+import math
 import queue
 import threading
 import time
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from types import TracebackType
-from typing import TypedDict, Any, Self, TypeVar
+from typing import TypedDict, Any, NoReturn, Self, TypeVar
 
 from .momonga_echonet_data import (EchonetProperty,
                                    EchonetPropertyWithData,
@@ -25,18 +27,41 @@ from .momonga_exception import (MomongaError,
                                 MomongaResponseNotExpected,
                                 MomongaResponseNotPossible,
                                 MomongaNeedToReopen,
+                                MomongaSkCommandCancelled,
                                 MomongaValueError,
                                 MomongaRuntimeError)
 from .momonga_response import SkEventNum, SkTxResult, SkParsedEvent, SkParsedRxUdp
 from .momonga_session_manager import (GATE_WAIT_LIMIT,
                                       MomongaSessionManager,
                                       SESSION_ENDED)
+from .momonga_sk_wrapper import DEFAULT_SKSENDTO_SEC
 
 _Parsed = TypeVar('_Parsed')
 
 logger = logging.getLogger(__name__)
 
 _INFC_RES_XMIT_LIMIT = 15
+
+# the least the meter has to be given before it may be asked again, from the
+# application interface specification 1.10, table 2-5: more for several
+# properties at once, and for a history whatever the number
+_RESPONSE_TIMER_1 = 20
+_RESPONSE_TIMER_2 = 60
+_HISTORICAL_DATA = frozenset((EchonetPropertyCode.historical_cumulative_energy_1,
+                              EchonetPropertyCode.historical_cumulative_energy_1_reversed,
+                              EchonetPropertyCode.historical_cumulative_energy_2,
+                              EchonetPropertyCode.historical_cumulative_energy_3))
+
+# who an INFC may be addressed to here: the controller, every controller, and
+# the node itself
+_REPLY_AS = {CONTROLLER_EOJ: CONTROLLER_EOJ,
+             CONTROLLER_EOJ[:2] + b'\x00': CONTROLLER_EOJ,
+             b'\x0E\xF0\x01': b'\x0E\xF0\x01'}
+
+
+def _require_seconds(name: str, value: int | float) -> None:
+    if not math.isfinite(value):
+        raise MomongaValueError('%s must be a finite number of seconds, not %s' % (name, value))
 
 
 class _ReplayableIterator:
@@ -84,9 +109,10 @@ class Momonga:
                  reopen_delays: Iterable[float] | Callable[[], Iterable[float]] | None = None,
                  scan_retries: int = 3,
                  join_retries: int = 3,
+                 sksendto_sec: int = DEFAULT_SKSENDTO_SEC,
                  ) -> None:
-        self.xmit_retries: int = 12
-        self.recv_timeout: int | float = 12
+        self.xmit_retries = 12
+        self.recv_timeout = None
         self.xmit_timeout = 300
         self.internal_xmit_interval: int | float = 5
         self._transaction_id: int = 0
@@ -105,9 +131,19 @@ class Momonga:
             reopen_delays = _ReplayableIterator(reopen_delays)
         self.reopen_delays: Iterable[float] | Callable[[], Iterable[float]] | None = reopen_delays
         self._request_lock: threading.Lock = threading.Lock()
-        self._reopen_lock: threading.Lock = threading.Lock()
+        # a history is two requests, one to say which and one to read it, and
+        # nobody else's choice may come between them
+        self._history_lock = threading.RLock()
+        self._reopen_lock = threading.RLock()
+        # set while nobody is rebuilding the session, nor waiting to try again
         self._reopen_done: threading.Event = threading.Event()
         self._reopen_done.set()
+        self._rebuilders = 0
+        self._rebuilders_lock = threading.Lock()
+        # the caller is done with the session, so nothing may bring it back
+        self._close_requested: threading.Event = threading.Event()
+        # a reopen failed, which is not the same as never having been open
+        self._session_lost = False
         self._local: threading.local = threading.local()
         self._rbid: str = rbid
         self._pwd: str = pwd
@@ -116,8 +152,13 @@ class Momonga:
         self._reset_dev: bool = reset_dev
         self._scan_retries = scan_retries
         self._join_retries = join_retries
-        self.session_manager = MomongaSessionManager(rbid, pwd, dev, baudrate, reset_dev,
-                                                     scan_retries, join_retries)
+        self._sksendto_sec = sksendto_sec
+        self.session_manager = self._new_session_manager()
+
+    def _new_session_manager(self) -> MomongaSessionManager:
+        return MomongaSessionManager(self._rbid, self._pwd, self._dev, self._baudrate,
+                                     self._reset_dev, self._scan_retries,
+                                     self._join_retries, self._sksendto_sec)
 
     def _init_energy_unit(self) -> None:
         logger.debug('Initializing the energy unit and coefficient.')
@@ -130,10 +171,53 @@ class Momonga:
         time.sleep(self.internal_xmit_interval)
 
     @property
+    def xmit_retries(self) -> int:
+        """How many times one request may be sent, the first time included.
+
+        Running out raises MomongaNeedToReopen.
+        """
+        return self._xmit_retries
+
+    @xmit_retries.setter
+    def xmit_retries(self, value: int) -> None:
+        if value < 1:
+            raise MomongaValueError('xmit_retries must be 1 or more, not %s' % value)
+        self._xmit_retries = value
+
+    @property
+    def recv_timeout(self) -> int | float | None:
+        """Seconds to wait for an answer before sending the request again.
+
+        None waits as long as the specification asks a controller to: 20
+        seconds, or 60 for more than one property or for a history. Multiplied
+        by xmit_retries, this is roughly how long a silent meter is waited on,
+        not counting time spent waiting to transmit, which xmit_timeout bounds.
+        """
+        return self._recv_timeout
+
+    @recv_timeout.setter
+    def recv_timeout(self, value: int | float | None) -> None:
+        if value is not None:
+            _require_seconds('recv_timeout', value)
+            if value <= 0:
+                raise MomongaValueError('recv_timeout must be more than 0, not %s' % value)
+        self._recv_timeout = value
+
+    def _response_timeout(self,
+                          properties: list[EchonetPropertyWithData] | list[EchonetProperty],
+                          ) -> int | float:
+        if self.recv_timeout is not None:
+            return self.recv_timeout
+        if len(properties) > 1 or any(p.epc in _HISTORICAL_DATA for p in properties):
+            return _RESPONSE_TIMER_2
+        return _RESPONSE_TIMER_1
+
+    @property
     def xmit_timeout(self) -> int | float:
         """Seconds one request may spend waiting to transmit.
 
-        Zero gives up without waiting. The longest wait the gate itself will
+        The time the module takes to accept the packet counts too, so zero
+        sends nothing and fails every request. The longest wait the gate itself will
         run is 3600. Exceeding it raises MomongaXmitTimeout, which
         reopen_delays covers. The allowance is for the whole request, not
         for each retry.
@@ -146,6 +230,7 @@ class Momonga:
             raise MomongaValueError('xmit_timeout must be a number of seconds.'
                                     ' Use %s for the longest wait the gate will run.'
                                     % GATE_WAIT_LIMIT)
+        _require_seconds('xmit_timeout', value)
         if value < 0:
             raise MomongaValueError('xmit_timeout must not be negative, not %s' % value)
         self._xmit_timeout = value
@@ -171,12 +256,20 @@ class Momonga:
     def _route_meter_frame(self, frame: SkParsedRxUdp) -> None:
         self.lqi = frame.lqi
         self.rssi = frame.rssi
+        if frame.data[ECHONET_EHD_SLICE] != ECHONET_LITE_EHD:
+            return
         seoj = frame.data[ECHONET_SEOJ_SLICE] if len(frame.data) >= 7 else b''
         if seoj != SMART_METER_EOJ:
             return
         esv = frame.data[ECHONET_ESV_OFFSET] if len(frame.data) > 10 else -1
         if esv in (EchonetServiceCode.inf, EchonetServiceCode.infc):
             self.session_manager.notif_q.put(frame)
+            if esv == EchonetServiceCode.infc:
+                # not from this thread: the module's answer to the reply comes
+                # after events only this thread can deal with
+                threading.Thread(target=self._send_infc_res,
+                                 args=(frame.data, self.session_manager),
+                                 name='momonga-infc-res', daemon=True).start()
         else:
             self.session_manager.recv_q.put(frame)
 
@@ -189,29 +282,49 @@ class Momonga:
         if one did but the session never came up. scan_retries and join_retries
         raise both the time and the number of chances.
         """
+        if not self._is_rebuilding():
+            self._close_requested.clear()
+            self._session_lost = False
         logger.info('Opening Momonga.')
+        if self.is_open:
+            logger.debug('There is a session already. It makes way for the new one.')
+            self.is_open = False
+            self.session_manager.close()
         self.lqi = None
         self.rssi = None
         self.session_manager.on_meter_frame = self._route_meter_frame
         self.session_manager.open()
-        time.sleep(self.internal_xmit_interval)
-        self.is_open = True
         try:
-            self._init_energy_unit()
-        except Exception:
+            time.sleep(self.internal_xmit_interval)
+            self.is_open = True
+            self._raise_if_close_requested()
+            self._local.opening = True
             try:
-                self.close()
-            except Exception:
-                pass
+                self._init_energy_unit()
+            finally:
+                self._local.opening = False
+            self._raise_if_close_requested()
+        except BaseException:  # an interrupt must not leave the session up either
+            self.is_open = False
+            try:
+                self.session_manager.close()
+            except Exception as e:
+                logger.warning('Failed to close the session that could not be opened. %s: %s',
+                               type(e).__name__, e)
             raise
+        self._session_lost = False
         logger.info('Momonga is open.')
         return self
 
     def close(self) -> None:
         """End the PANA session and let the device go.
 
-        Safe to call on a session that is already closed.
+        Safe to call on a session that is already closed. A request still
+        waiting to rebuild the session gives up rather than bring it back.
         """
+        if not self._is_rebuilding():
+            self._close_requested.set()
+            self._session_lost = False
         logger.info('Closing Momonga.')
         self.is_open = False
         self.session_manager.close()
@@ -224,28 +337,66 @@ class Momonga:
         this happens on its own and there is no reason to call it.
 
         is_open is False while it runs. A request from another thread during that
-        window raises MomongaNeedToReopen, and is retried for you once the session
-        is back if reopen_delays is set. get_notification() waits for the new
-        session rather than failing.
+        window raises MomongaNeedToReopen, or goes through the schedule of its
+        own if reopen_delays is set. get_notification() waits for the new session
+        rather than failing. A second call from another thread waits for the
+        first and is content with the session that one built.
         """
+        if not self._reopen_lock.acquire(blocking=False):
+            self._reopen_lock.acquire()
+            if self.is_open:
+                self._reopen_lock.release()
+                return
+        try:
+            if not getattr(self._local, 'recovering', False):
+                self._close_requested.clear()
+            with self._rebuilding():
+                self._reopen_locked()
+        finally:
+            self._reopen_lock.release()
+
+    def _reopen_locked(self) -> None:
         logger.info('Reopening Momonga session.')
         self._local.reopening = True
-        self._reopen_done.clear()
         try:
             try:
                 self.close()
             except Exception:
                 logger.debug('Error closing Momonga during reopen (ignored)', exc_info=True)
 
-            self.session_manager = MomongaSessionManager(
-                self._rbid, self._pwd, self._dev, self._baudrate, self._reset_dev,
-                self._scan_retries, self._join_retries
-            )
+            self.session_manager = self._new_session_manager()
+            self._raise_if_close_requested()
             self.open()
+        except BaseException:
+            self._session_lost = not self._close_requested.is_set()
+            raise
         finally:
             self._local.reopening = False
-            self._reopen_done.set()
         logger.info('Momonga session reopened successfully.')
+
+    @contextlib.contextmanager
+    def _rebuilding(self) -> Generator[None, None, None]:
+        with self._rebuilders_lock:
+            self._rebuilders += 1
+            self._reopen_done.clear()
+        try:
+            yield
+        finally:
+            with self._rebuilders_lock:
+                self._rebuilders -= 1
+                if not self._rebuilders:
+                    self._reopen_done.set()
+
+    def _closed_during(self, delay: float) -> bool:
+        """Wait out a delay, or less if the caller closes Momonga meanwhile."""
+        return self._close_requested.wait(delay)
+
+    def _is_rebuilding(self) -> bool:
+        return getattr(self._local, 'reopening', False)
+
+    def _raise_if_close_requested(self) -> None:
+        if self._close_requested.is_set():
+            raise MomongaSkCommandCancelled('Momonga was closed while the session was being opened.')
 
     @staticmethod
     def _property_block_is_complete(data: bytes, opc: int) -> bool:
@@ -263,7 +414,13 @@ class Momonga:
         return None if deadline is None else max(0.0, deadline - time.monotonic())
 
     def _reopen_in_progress(self) -> bool:
-        return not self._reopen_done.is_set() and not getattr(self._local, 'reopening', False)
+        return not self._reopen_done.is_set() and not self._is_rebuilding()
+
+    def _raise_not_open(self) -> NoReturn:
+        if self._session_lost:
+            raise MomongaNeedToReopen('The Momonga session was lost and could not be rebuilt.'
+                                      ' Close Momonga and open it again.')
+        raise MomongaRuntimeError('Momonga is not open.')
 
     class Notification(TypedDict):
         """What the meter announced, and what it announced about.
@@ -279,36 +436,35 @@ class Momonga:
         """Take one notification the meter sent of its own accord.
 
         Waits up to timeout seconds, or until one arrives when timeout is None,
-        and returns None if the wait runs out. An INFC is answered for you as
-        far as it can be: the reply is given 15 seconds to go out, and a
-        warning is logged if it does not. The notification is yours either
-        way.
-        """
-        return self._read_notification(timeout, None)
+        and returns None if the wait runs out. None also comes back when the
+        session ends under the wait or the frame could not be made out, so with
+        no timeout it does not mean that nothing will follow.
 
-    def _read_notification(self,
-                           timeout: int | float | None,
-                           reply_budget: int | float | None,
-                           ) -> Notification | None:
+        An INFC is answered for you when it arrives, whether or not anybody is
+        reading. The reply is given 15 seconds to go out, and a warning is logged
+        if it does not.
+        """
         deadline = None if timeout is None else time.monotonic() + timeout
 
         if not self.is_open:
             if not self._reopen_in_progress():
-                raise MomongaRuntimeError('Momonga is not open.')
+                self._raise_not_open()
             if not self._reopen_done.wait(timeout=self._remaining(deadline)):
                 return None
             if not self.is_open:
-                raise MomongaRuntimeError('Momonga is not open.')
+                self._raise_not_open()
 
         session_manager = self.session_manager
         session_manager.raise_if_receiver_died()
 
+        notif_q = session_manager.notif_q
         try:
-            frame = session_manager.notif_q.get(timeout=self._remaining(deadline))
+            frame = notif_q.get(timeout=self._remaining(deadline))
         except queue.Empty:
             return None
 
         if frame is SESSION_ENDED:
+            notif_q.put(SESSION_ENDED)  # for whoever else is waiting on this session
             return None
 
         data = frame.data
@@ -321,10 +477,6 @@ class Momonga:
         if not self._property_block_is_complete(data, opc):
             logger.warning('Received a truncated notification frame (%d bytes for OPC %d). Discarding.', len(data), opc)
             return None
-
-        if esv == EchonetServiceCode.infc:
-            self._send_infc_res(data, self._remaining(deadline)
-                                if reply_budget is None else reply_budget)
 
         properties: dict[EchonetPropertyCode | int, Any] = {}
         cur = 12
@@ -384,10 +536,18 @@ class Momonga:
 
     def _send_infc_res(self,
                        infc_data: bytes,
-                       timeout: int | float | None = None,
+                       session_manager: MomongaSessionManager,
                        ) -> None:
-        tid_int = int.from_bytes(infc_data[ECHONET_TID_SLICE], 'big')
-        header = self._build_request_header(tid_int, EchonetServiceCode.infc_res)
+        reply_as = _REPLY_AS.get(infc_data[ECHONET_DEOJ_SLICE])
+        if (reply_as is None or len(infc_data) < 12
+                or not self._property_block_is_complete(infc_data, infc_data[ECHONET_OPC_OFFSET])):
+            logger.warning('Received an INFC that cannot be answered (%d bytes).', len(infc_data))
+            return
+        header = (ECHONET_LITE_EHD
+                  + infc_data[ECHONET_TID_SLICE]
+                  + reply_as
+                  + SMART_METER_EOJ
+                  + EchonetServiceCode.infc_res.to_bytes(1, 'big'))
         opc = infc_data[ECHONET_OPC_OFFSET]
         props = b''
         cur = 12
@@ -398,9 +558,8 @@ class Momonga:
             cur += 1 + pdc
             props += b'\x00'               # PDC = 0, no EDT in response
         payload = header + opc.to_bytes(1, 'big') + props
-        budget = _INFC_RES_XMIT_LIMIT if timeout is None else min(_INFC_RES_XMIT_LIMIT, timeout)
         try:
-            self.session_manager.xmitter(payload, timeout=budget)
+            session_manager.xmitter(payload, timeout=_INFC_RES_XMIT_LIMIT)
         except Exception:
             logger.warning('Failed to send INFC_Res.', exc_info=True)
 
@@ -415,6 +574,23 @@ class Momonga:
                 + CONTROLLER_EOJ
                 + SMART_METER_EOJ
                 + esv.to_bytes(1, 'big'))
+
+    @staticmethod
+    def _tid_bytes(tid: int) -> bytes:
+        return tid.to_bytes(4, 'big')[-2:]
+
+    def _build_payload(self,
+                       tid: int,
+                       esv: EchonetServiceCode,
+                       properties: list[EchonetPropertyWithData] | list[EchonetProperty],
+                       ) -> bytes:
+        if esv == EchonetServiceCode.set_c:
+            with_data = [p for p in properties if isinstance(p, EchonetPropertyWithData)]
+            return self._build_request_payload_with_data(tid, esv, with_data)
+        if esv == EchonetServiceCode.get:
+            plain = [EchonetProperty(p.epc) for p in properties]
+            return self._build_request_payload(tid, esv, plain)
+        raise MomongaRuntimeError('Unsupported service code.')
 
     def _build_request_payload_with_data(self,
                                          tid: int,
@@ -517,7 +693,7 @@ class Momonga:
         if not self.is_open:
             if self._reopen_in_progress():
                 raise MomongaNeedToReopen('A reopen of the Momonga session is in progress.')
-            raise MomongaRuntimeError('Momonga is not open.')
+            self._raise_not_open()
 
         with self._request_lock:
             return self._request_locked(esv, req_properties)
@@ -526,32 +702,42 @@ class Momonga:
                         esv: EchonetServiceCode,
                         req_properties: list[EchonetPropertyWithData] | list[EchonetProperty],
                         ) -> list[EchonetPropertyWithData]:
+        # one session from start to end: an attempt must not carry on in the next
+        # session with what the last one was asked
+        session_manager = self.session_manager
         tid = self._get_transaction_id()
-        if esv == EchonetServiceCode.set_c:
-            with_data = [p for p in req_properties if isinstance(p, EchonetPropertyWithData)]
-            tx_payload = self._build_request_payload_with_data(tid, esv, with_data)
-        elif esv == EchonetServiceCode.get:
-            plain = [EchonetProperty(p.epc) for p in req_properties]
-            tx_payload = self._build_request_payload(tid, esv, plain)
-        else:
-            raise MomongaRuntimeError('Unsupported service code.')
+        tx_payload = self._build_payload(tid, esv, req_properties)
+        # an answer to an earlier attempt answers this request just as well
+        tids = {self._tid_bytes(tid): tid}
+        response_timeout = self._response_timeout(req_properties)
 
-        while not self.session_manager.recv_q.empty():
-            self.session_manager.recv_q.get()  # drops stored data
+        while not session_manager.recv_q.empty():
+            session_manager.recv_q.get()  # drops stored data
 
         xmit_budget = self.xmit_timeout
         for _ in range(self.xmit_retries):
             xmit_started = time.monotonic()
             try:
-                self.session_manager.xmitter(tx_payload, timeout=xmit_budget)
+                session_manager.xmitter(tx_payload, timeout=xmit_budget)
             finally:
                 xmit_budget = max(0.0, xmit_budget - (time.monotonic() - xmit_started))
+            response_deadline = time.monotonic() + response_timeout
             while True:
                 try:
-                    res = self.session_manager.recv_q.get(timeout=self.recv_timeout)
+                    res = session_manager.recv_q.get(timeout=self._remaining(response_deadline))
                 except queue.Empty:
                     logger.warning('The request for transaction id "%04X" timed out.', tid)
+                    # the meter may have had that one, and the specification does
+                    # not let it be sent again under the same transaction id
+                    tid = self._get_transaction_id()
+                    tx_payload = self._build_payload(tid, esv, req_properties)
+                    tids[self._tid_bytes(tid)] = tid
                     break  # to rexmit the request.
+
+                if res is SESSION_ENDED:
+                    session_manager.raise_if_receiver_died()
+                    raise MomongaNeedToReopen('The session ended before the smart meter answered.'
+                                              ' Close Momonga and open it again.')
 
                 if isinstance(res, SkParsedEvent):
                     if res.num == SkEventNum.tx_done:
@@ -579,15 +765,16 @@ class Momonga:
                         continue
                     elif res.side:
                         continue
-                    elif res.src_addr != self.session_manager.smart_meter_addr:
+                    elif res.src_addr != session_manager.smart_meter_addr:
                         continue
 
+                    answered = tids.get(res.data[ECHONET_TID_SLICE], tid)
                     try:
-                        res_properties = self._extract_response_payload(res.data, tid, req_properties)
+                        res_properties = self._extract_response_payload(res.data, answered, req_properties)
                     except MomongaResponseNotExpected:
                         continue
 
-                    logger.info('Successfully received a response packet for transaction id "%04X".', tid)
+                    logger.info('Successfully received a response packet for transaction id "%04X".', answered)
                     return res_properties
                 else:
                     continue
@@ -595,10 +782,24 @@ class Momonga:
         raise MomongaNeedToReopen('Gave up obtaining a response for transaction id "%04X".'
                                   ' Close Momonga and open it again.' % tid)
 
-    def _reopen_once(self, failed_session_manager: MomongaSessionManager) -> None:
+    def _session_in_use(self) -> MomongaSessionManager | None:
+        """The session a request is about to go through, if there is one.
+
+        While another thread rebuilds it there is not, and a request refused for
+        that says nothing against the session that comes out.
+        """
+        return self.session_manager if self.is_open else None
+
+    def _reopen_once(self, failed_session_manager: MomongaSessionManager | None) -> None:
         with self._reopen_lock:
-            if self.session_manager is failed_session_manager:
+            if self.is_open and self.session_manager is not failed_session_manager:
+                return
+            self._raise_if_close_requested()
+            self._local.recovering = True
+            try:
                 self.reopen()
+            finally:
+                self._local.recovering = False
 
     @staticmethod
     def _as_reopen_error(err: Exception) -> MomongaNeedToReopen:
@@ -610,40 +811,53 @@ class Momonga:
                                esv: EchonetServiceCode,
                                req_properties: list[EchonetPropertyWithData] | list[EchonetProperty],
                                ) -> list[EchonetPropertyWithData]:
-        if self.reopen_delays is None or getattr(self._local, 'reopening', False):
+        if (self.reopen_delays is None or self._is_rebuilding()
+                or getattr(self._local, 'opening', False)):
             return self._request(esv, req_properties)
 
-        failed_session_manager = self.session_manager
+        failed_session_manager = self._session_in_use()
         try:
             return self._request(esv, req_properties)
         except (MomongaNeedToReopen, OSError) as initial_err:
             last_error: MomongaNeedToReopen = self._as_reopen_error(initial_err)
             logger.warning('Session needs reopen, attempting recovery.')
 
-        schedule = (self.reopen_delays() if callable(self.reopen_delays)
-                    else self.reopen_delays)
+        with self._rebuilding():
+            return self._recover(esv, req_properties, self.reopen_delays,
+                                 failed_session_manager, last_error)
+
+    def _recover(self,
+                 esv: EchonetServiceCode,
+                 req_properties: list[EchonetPropertyWithData] | list[EchonetProperty],
+                 reopen_delays: Iterable[float] | Callable[[], Iterable[float]],
+                 failed_session_manager: MomongaSessionManager | None,
+                 last_error: MomongaNeedToReopen,
+                 ) -> list[EchonetPropertyWithData]:
+        schedule = reopen_delays() if callable(reopen_delays) else reopen_delays
         for delay in schedule:
             delay = float(delay)
             if delay < 0:
                 raise MomongaValueError('reopen_delays must not contain negative values.')
 
-            time.sleep(delay)
+            if self._closed_during(delay):
+                logger.info('Momonga was closed. Giving up the recovery.')
+                raise last_error
             try:
                 self._reopen_once(failed_session_manager)
             except (MomongaError, OSError) as err:
                 logger.warning('Reopen attempt failed after waiting %s seconds: %s: %s',
                                delay, type(err).__name__, err)
                 last_error = self._as_reopen_error(err)
-                failed_session_manager = self.session_manager
+                failed_session_manager = self._session_in_use()
                 continue
 
+            failed_session_manager = self._session_in_use()
             try:
                 return self._request(esv, req_properties)
             except (MomongaNeedToReopen, OSError) as err:
                 logger.warning('The request failed again after reopening: %s: %s',
                                type(err).__name__, err)
                 last_error = self._as_reopen_error(err)
-            failed_session_manager = self.session_manager
 
         logger.error('All reopen attempts exhausted.')
         raise last_error
@@ -657,6 +871,19 @@ class Momonga:
                         properties: list[EchonetProperty],
                         ) -> list[EchonetPropertyWithData]:
         return self._request_with_recovery(EchonetServiceCode.get, properties)
+
+    @staticmethod
+    def _check_history(epc: EchonetPropertyCode | int, edt: bytes | None, asked: bytes) -> None:
+        """Refuse a history of some other day or time than the one asked for.
+
+        The specification tells a controller to compare the two. Another
+        controller may have chosen in between, and a session rebuilt between the
+        two requests is known to undo the choice on some meters.
+        """
+        if edt is not None and len(edt) >= len(asked) and edt[:len(asked)] != asked:
+            raise MomongaResponseNotExpected(
+                'The history in EPC %02X is not the one that was asked for: %s, not %s.'
+                % (epc, edt[:len(asked)].hex(), asked.hex()))
 
     def get_operation_status(self) -> bool | None:
         """Whether the meter says it is operating.
@@ -700,7 +927,11 @@ class Momonga:
                                    EchonetDataParser.parse_manufacturer_code)
 
     def get_serial_number(self) -> str:
-        """The meter's serial number."""
+        """The meter's serial number.
+
+        Twelve characters. A shorter number comes with the spaces or NULs the
+        meter fills the rest with.
+        """
         req = EchonetProperty(EchonetPropertyCode.serial_number)
         res = self._request_to_get([req])[0]
         return self._parse_or_wrap(req.epc, res.edt,
@@ -832,15 +1063,16 @@ class Momonga:
         The timestamps are this library's, not the meter's, so a read that spans
         midnight can date its entries a day off.
         """
-        self.set_day_for_historical_data_1(day)
-
         if reverse is False:
             epc = EchonetPropertyCode.historical_cumulative_energy_1
         else:
             epc = EchonetPropertyCode.historical_cumulative_energy_1_reversed
 
         req = EchonetProperty(epc)
-        res = self._request_to_get([req])[0]
+        with self._history_lock:
+            self.set_day_for_historical_data_1(day)
+            res = self._request_to_get([req])[0]
+        self._check_history(req.epc, res.edt, day.to_bytes(2, 'big'))
         return self._parse_or_wrap(req.epc, res.edt,
                                    EchonetDataParser.parse_historical_cumulative_energy_1,
                                    self.energy_unit,
@@ -855,10 +1087,14 @@ class Momonga:
         """
         edt = EchonetDataBuilder.build_edata_to_set_day_for_historical_data_1(day)
         req = EchonetPropertyWithData(EchonetPropertyCode.day_for_historical_data_1, edt)
-        self._request_to_set([req])
+        with self._history_lock:
+            self._request_to_set([req])
 
-    def get_day_for_historical_data_1(self) -> int:
-        """Which day get_historical_cumulative_energy_1() is set to read."""
+    def get_day_for_historical_data_1(self) -> int | None:
+        """Which day get_historical_cumulative_energy_1() is set to read.
+
+        None until a day has been set.
+        """
         req = EchonetProperty(EchonetPropertyCode.day_for_historical_data_1)
         res = self._request_to_get([req])[0]
         return self._parse_or_wrap(req.epc, res.edt,
@@ -910,7 +1146,7 @@ class Momonga:
     def get_historical_cumulative_energy_2(self,
                                            timestamp: datetime.datetime | None = None,
                                            num_of_data_points: int = 12,
-                                           ) -> list[dict[str, datetime.datetime |
+                                           ) -> list[dict[str, datetime.datetime | None |
                                                                dict[str, int | float | None]]]:
         """Half-hourly cumulative energy in both directions, up to six hours.
 
@@ -923,10 +1159,12 @@ class Momonga:
         if timestamp is None:
             timestamp = datetime.datetime.now()
 
-        self.set_time_for_historical_data_2(timestamp, num_of_data_points)
-
         req = EchonetProperty(EchonetPropertyCode.historical_cumulative_energy_2)
-        res = self._request_to_get([req])[0]
+        with self._history_lock:
+            self.set_time_for_historical_data_2(timestamp, num_of_data_points)
+            res = self._request_to_get([req])[0]
+        self._check_history(req.epc, res.edt, EchonetDataBuilder.build_edata_to_set_time_for_historical_data_2(
+            timestamp, num_of_data_points)[:6])
         return self._parse_or_wrap(req.epc, res.edt,
                                    EchonetDataParser.parse_historical_cumulative_energy_2,
                                    self.energy_unit,
@@ -943,7 +1181,8 @@ class Momonga:
         edt = EchonetDataBuilder.build_edata_to_set_time_for_historical_data_2(timestamp,
                                                                                num_of_data_points)
         req = EchonetPropertyWithData(EchonetPropertyCode.time_for_historical_data_2, edt)
-        self._request_to_set([req])
+        with self._history_lock:
+            self._request_to_set([req])
 
     def get_time_for_historical_data_2(self) -> dict[str, datetime.datetime | None | int]:
         """What get_historical_cumulative_energy_2() is set to read.
@@ -958,7 +1197,7 @@ class Momonga:
     def get_historical_cumulative_energy_3(self,
                                            timestamp: datetime.datetime | None = None,
                                            num_of_data_points: int = 10,
-                                           ) -> list[dict[str, datetime.datetime | dict[str, int | float | None]]]:
+                                           ) -> list[dict[str, datetime.datetime | None | dict[str, int | float | None]]]:
         """Minute-by-minute cumulative energy in both directions, up to ten minutes.
 
         Reads back from timestamp, or from now when it is None.
@@ -970,10 +1209,12 @@ class Momonga:
         if timestamp is None:
             timestamp = datetime.datetime.now()
 
-        self.set_time_for_historical_data_3(timestamp, num_of_data_points)
-
         req = EchonetProperty(EchonetPropertyCode.historical_cumulative_energy_3)
-        res = self._request_to_get([req])[0]
+        with self._history_lock:
+            self.set_time_for_historical_data_3(timestamp, num_of_data_points)
+            res = self._request_to_get([req])[0]
+        self._check_history(req.epc, res.edt, EchonetDataBuilder.build_edata_to_set_time_for_historical_data_3(
+            timestamp, num_of_data_points)[:6])
         return self._parse_or_wrap(req.epc, res.edt,
                                    EchonetDataParser.parse_historical_cumulative_energy_3,
                                    self.energy_unit,
@@ -990,7 +1231,8 @@ class Momonga:
         edt = EchonetDataBuilder.build_edata_to_set_time_for_historical_data_3(timestamp,
                                                                                num_of_data_points)
         req = EchonetPropertyWithData(EchonetPropertyCode.time_for_historical_data_3, edt)
-        self._request_to_set([req])
+        with self._history_lock:
+            self._request_to_set([req])
 
     def get_time_for_historical_data_3(self) -> dict[str, datetime.datetime | None | int]:
         """What get_historical_cumulative_energy_3() is set to read.
@@ -1035,7 +1277,8 @@ class Momonga:
             edt = EchonetDataBuilder.build_edata_to_set_time_for_historical_data_3(**time_for_historical_data_3)
             properties_with_data.append(EchonetPropertyWithData(EchonetPropertyCode.time_for_historical_data_3, edt))
 
-        self._request_to_set(properties_with_data)
+        with self._history_lock:
+            self._request_to_set(properties_with_data)
 
     def request_to_get(self,
                        properties: set[EchonetPropertyCode]
@@ -1046,8 +1289,13 @@ class Momonga:
         parser its own getter uses. Not always the same value: a getter that
         writes before it reads - the historical ones choose a day or a time
         first - is not doing that here, so what comes back is whatever the
-        meter is currently set to give.
+        meter is currently set to give. Until one has been chosen that is a
+        history with None for its timestamps.
+
+        An empty set sends nothing and returns an empty dict.
         """
+        if not properties:
+            return {}
         results = self._request_to_get([EchonetProperty(epc) for epc in properties])
         parsed_results: dict[EchonetPropertyCode | int, Any] = {}
         for r in results:

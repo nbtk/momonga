@@ -51,13 +51,13 @@ class _Traced:
     def __init__(self, amo):
         self.entered = 0
         self.left = 0
-        self._real = amo._sync._read_notification
-        amo._sync._read_notification = self
+        self._real = amo._sync.get_notification
+        amo._sync.get_notification = self
 
-    def __call__(self, timeout=None, reply_budget=None):
+    def __call__(self, timeout=None):
         self.entered += 1
         try:
-            return self._real(timeout, reply_budget)
+            return self._real(timeout)
         finally:
             self.left += 1
 
@@ -109,10 +109,10 @@ class TestANotificationTakenByACancelledReadIsKept(TimeBoxedAsyncTestCase):
         handover entirely left these tests green."""
         remaining = [notif]
 
-        def read(timeout=None, reply_budget=None):
+        def read(timeout=None):
             time.sleep(0.2)  # long enough for the caller to give up first
             return remaining.pop() if remaining else None
-        amo._sync._read_notification = read
+        amo._sync.get_notification = read
 
     async def test_the_next_call_gets_what_the_cancelled_one_took(self):
         amo, _sm = _make_amo()
@@ -251,7 +251,7 @@ class TestTheSharedPoolIsLeftAlone(TimeBoxedAsyncTestCase):
     async def test_work_does_not_run_on_the_default_executor(self):
         amo, _sm = _make_amo()
         names = []
-        amo._sync._read_notification = lambda timeout=None, reply_budget=None: names.append(
+        amo._sync.get_notification = lambda timeout=None: names.append(
             threading.current_thread().name)
 
         await amo.get_notification(timeout=0)
@@ -325,7 +325,7 @@ class TestTheReaderHasItsOwnThread(TimeBoxedAsyncTestCase):
 
     async def test_a_saturated_pool_does_not_starve_the_reader(self):
         amo, _sm = _make_amo()
-        amo._sync._read_notification = lambda timeout=None, reply_budget=None: None
+        amo._sync.get_notification = lambda timeout=None: None
         release = threading.Event()
         busy = self._saturate(amo, release)
         await asyncio.sleep(0.2)
@@ -340,7 +340,7 @@ class TestTheReaderHasItsOwnThread(TimeBoxedAsyncTestCase):
     async def test_a_read_does_not_take_a_worker_the_requests_need(self):
         amo, _sm = _make_amo()
         names = []
-        amo._sync._read_notification = lambda timeout=None, reply_budget=None: names.append(
+        amo._sync.get_notification = lambda timeout=None: names.append(
             threading.current_thread().name)
 
         await amo.get_notification(timeout=0)
@@ -381,33 +381,6 @@ class TestTheReaderHasItsOwnThread(TimeBoxedAsyncTestCase):
 
         self.assertTrue(amo._executor._shutdown)
         self.assertTrue(amo._notif_executor._shutdown)
-
-
-class TestTheReplyBudgetIsNotThePollSlice(TimeBoxedAsyncTestCase):
-    """Reads are sliced into polls of a second so a cancelled await frees the
-    worker quickly. That slice is this loop's business - the INFC_Res the read
-    may have to send belongs to the timeout the caller actually asked for."""
-
-    async def _budget_for(self, timeout):
-        amo, sm = _make_amo()
-        seen = []
-        sm.xmitter = lambda payload, timeout=None: seen.append(timeout)
-        sm.notif_q.put(_infc_frame())
-        await amo.get_notification(timeout=timeout)
-        amo._executor.shutdown(wait=False)
-        amo._notif_executor.shutdown(wait=False)
-        amo._life_executor.shutdown(wait=False)
-        return seen[0]
-
-    async def test_a_long_timeout_gives_the_reply_room(self):
-        self.assertGreater(await self._budget_for(60), POLL_SECONDS)
-
-    async def test_a_short_timeout_still_bounds_the_reply(self):
-        self.assertLessEqual(await self._budget_for(0.5), 0.5)
-
-    async def test_no_timeout_at_all_gives_the_reply_everything(self):
-        # the caller set no deadline, so the poll slice must not become one
-        self.assertGreaterEqual(await self._budget_for(None), _INFC_RES_XMIT_LIMIT)
 
 
 class TestShutdownIsNotBlockedByAbandonedRequests(TimeBoxedAsyncTestCase):

@@ -139,7 +139,7 @@ class TestTheAcknowledgementCarriesNoData(_Base):
 
     def test_infc_res_answers_each_property_with_an_empty_one(self):
         infc = _frame(b'\x00\x05', REAL, esv=b'\x74')
-        self.mo._send_infc_res(infc)
+        self.mo._send_infc_res(infc, self.sm)
 
         payload, = self.sent
         self.assertEqual(payload[10:11], b'\x7a')     # INFC_Res

@@ -42,6 +42,18 @@ from .momonga_echonet_enum import ECHONET_LITE_PORT
 logger = logging.getLogger(__name__)
 
 
+def _port_failures() -> tuple[type[Exception], ...]:
+    try:
+        import termios
+    except ImportError:  # not a POSIX system
+        return (OSError,)
+    # flush() is tcdrain(), which pyserial calls bare, and this is not an OSError
+    return (OSError, termios.error)
+
+
+_PORT_FAILURES = _port_failures()
+
+
 class _PublisherStopped:
     def __repr__(self) -> str:
         return 'PUBLISHER_STOPPED'
@@ -72,6 +84,16 @@ _PUBLISHER_JOIN_LIMIT = 5
 
 _BUF_CLEAR_LIMIT = 10
 
+# how long the start of a line is kept for the rest of it to arrive. A bridge
+# on the network can stall for seconds in the middle of one
+_PARTIAL_LINE_LIMIT = 30
+
+# what SKSENDTO does where it has no key for the destination: 1 sends nothing,
+# 2 sends in the clear. Both encrypt where it has one. 0 never encrypts, and a
+# meter has no use for it
+_SKSENDTO_SECS = (1, 2)
+DEFAULT_SKSENDTO_SEC = 2
+
 # SKSCAN's window doubles with each step of DURATION, so widening it without
 # a stop turns a handful of retries into hours. Three steps is what the
 # estimates below were written for; past that a retry repeats the widest
@@ -82,9 +104,8 @@ _SCAN_WIDEST_DURATION = 8
 _SECRET_COMMANDS = ('SKSETPWD', 'SKSETRBID')
 
 
-
 def _port(what: str,
-          failures: tuple[type[Exception], ...] = (OSError,),
+          failures: tuple[type[Exception], ...] = _PORT_FAILURES,
           ) -> AbstractContextManager[None]:
     """Turn a failure of the serial device itself into a MomongaError.
 
@@ -127,9 +148,13 @@ class MomongaSkWrapper:
     def __init__(self,
                  dev: str,
                  baudrate: int = 115200,
+                 sksendto_sec: int = DEFAULT_SKSENDTO_SEC,
                  ) -> None:
+        if sksendto_sec not in _SKSENDTO_SECS:
+            raise MomongaValueError('sksendto_sec must be 1 or 2, not %s' % sksendto_sec)
         self.dev = dev
         self.baudrate = baudrate
+        self.sksendto_sec = sksendto_sec
 
         # the following value will be set a pyserial object.
         self._ser: serial.SerialBase | None = None
@@ -140,6 +165,8 @@ class MomongaSkWrapper:
         self.device_strategy: DeviceStrategy = BP35C2Strategy()
         self._cmd_lock = threading.Lock()
         self._cancelled = False
+        self._partial_line = b''
+        self._partial_since = 0.0
 
     @property
     def device_type(self) -> DeviceType:
@@ -161,7 +188,7 @@ class MomongaSkWrapper:
         return self._ser
 
     def open(self) -> Self:
-        with _port('could not open %s' % self.dev, (OSError, ValueError)):
+        with _port('could not open %s' % self.dev, (*_PORT_FAILURES, ValueError)):
             self._ser = serial.serial_for_url(self.dev, self.baudrate, timeout=_SK_COMMAND_LIMIT)
 
         try:
@@ -186,6 +213,7 @@ class MomongaSkWrapper:
             self._publisher_th_breaker = False  # set True when you want to stop the publisher.
             self.publisher_exception = None
             self._cancelled = False
+            self._partial_line = b''
             # from here on only the publisher reads the port. Set once, not per
             # read: rfc2217:// renegotiates the port on every assignment.
             with _port('could not set the read timeout'):
@@ -194,19 +222,23 @@ class MomongaSkWrapper:
             self._publisher_th.start()
 
             self.detect_device()
-        except Exception:
-            self.close()
+        except BaseException:  # an interrupt must not leave the port held either
+            try:
+                self.close()
+            except Exception as e:
+                logger.warning('Failed to close the port after it could not be set up. %s: %s',
+                               type(e).__name__, e)
             raise
         return self
 
     def close(self) -> None:
-        if self._publisher_th is not None:
+        publisher_th, self._publisher_th = self._publisher_th, None
+        if publisher_th is not None:
             self._publisher_th_breaker = True
-            self._publisher_th.join(timeout=_PUBLISHER_JOIN_LIMIT)
-            if self._publisher_th.is_alive():
+            publisher_th.join(timeout=_PUBLISHER_JOIN_LIMIT)
+            if publisher_th.is_alive():
                 logger.warning('The received packet publisher is still running. It is stuck'
                                ' reading the serial port and will stop when that read returns.')
-            self._publisher_th = None
         if self._ser is not None and not self._ser.closed:
             with _port('could not close %s' % self.dev):
                 self._ser.close()
@@ -248,7 +280,12 @@ class MomongaSkWrapper:
                     if line.startswith('FAIL'):
                         self._raise_fail_response('ROPT', line)
                 raise MomongaSkCommandUnknownError('Unexpected ROPT response: %s' % decoded)
-        return int(res[res.index(ok) + len(ok):-1].decode())
+        answer = res[res.index(ok) + len(ok):-1]
+        try:
+            return int(answer.decode())
+        except ValueError as e:
+            raise MomongaSkResponseNotExpected('Could not read the ROPT response: %r'
+                                               % answer) from e
 
     def _exec_wopt(self,
                    opt: int,
@@ -272,15 +309,38 @@ class MomongaSkWrapper:
             res += b
             if b'OK\r' in res:
                 break
-        return
+            elif b'FAIL' in res and res.endswith(b'\r'):
+                decoded = res.decode(errors='replace')
+                self._raise_fail_response('WOPT %02d' % opt, decoded[decoded.index('FAIL'):].strip())
 
     def _readline(self) -> str:
         with _port('could not read from %s' % self.dev):
             data_bytes = self._port_or_raise.readline()
+        data_bytes = self._join_partial_line(data_bytes)
         if data_bytes != b'':
             logger.debug('<<< %s', _mask_secrets(str(data_bytes)))
         line = data_bytes.decode(errors='replace').split('\r\n')[0]
         return line
+
+    def _join_partial_line(self, data: bytes) -> bytes:
+        """Hold back a line whose end has not arrived yet.
+
+        readline() gives up after the read timeout and returns what it has. Two
+        halves published as two lines mean nothing to whoever waits for them: an
+        OK that came as O and K leaves its command waiting for the full limit.
+        """
+        if self._partial_line and time.monotonic() - self._partial_since > _PARTIAL_LINE_LIMIT:
+            logger.warning('Discarding %d bytes of a line that was never finished.',
+                           len(self._partial_line))
+            self._partial_line = b''
+        if data.endswith(b'\n'):
+            line, self._partial_line = self._partial_line + data, b''
+            return line
+        if data:
+            if not self._partial_line:
+                self._partial_since = time.monotonic()
+            self._partial_line += data
+        return b''
 
     def received_packet_publisher(self) -> None:
         logger.debug('A received packet publisher has been started.')
@@ -608,14 +668,16 @@ class MomongaSkWrapper:
                  data: bytes,
                  handle: int = 1,
                  port: int = ECHONET_LITE_PORT,
-                 sec: int = 2,
+                 sec: int | None = None,
                  side: int = 0,
                  timeout: int | float | None = _SK_COMMAND_LIMIT,
                  lock_timeout: int | float = -1,
                  deadline: float | None = None,
                  ) -> None:
         self.exec_command(
-            self.device_strategy.sksendto_args(handle, ip6_addr, port, sec, side, len(data)),
+            self.device_strategy.sksendto_args(handle, ip6_addr, port,
+                                               self.sksendto_sec if sec is None else sec,
+                                               side, len(data)),
             payload=data,
             timeout=timeout,
             lock_timeout=lock_timeout,

@@ -100,10 +100,15 @@ class TestTheParserBranchesThatNeedTheRightByte(TimeBoxedTestCase):
                          'garden/perimeter 1')
 
     def test_the_codes_reserved_for_later_say_so(self):
-        for code in (0x02, 0x07, 0x80, 0xFE):
+        for code in (0x02, 0x07):
             with self.subTest(code=code):
                 self.assertEqual(Parser.parse_installation_location(bytes([code])),
                                  'not implemented')
+
+    def test_a_location_the_installer_defined_keeps_its_code(self):
+        # appendix release R rev.4, 2.2: b7 set is free for the installer to use
+        self.assertEqual(Parser.parse_installation_location(b'\x80'), 'user defined: 80')
+        self.assertEqual(Parser.parse_installation_location(b'\xfe'), 'user defined: fe')
 
     def test_a_location_that_is_not_fixed(self):
         self.assertEqual(Parser.parse_installation_location(b'\xff'), 'location not fixed')
@@ -256,7 +261,7 @@ class TestRequestToGetSaysWhatItCouldNotRead(_AMeter):
 
         self.answer = answer
 
-        with self.assertRaises(MomongaError := MomongaRuntimeError):
+        with self.assertRaises(MomongaResponseNotExpected):
             self.mo.request_to_get({EPC.unit_for_cumulative_energy})
 
 

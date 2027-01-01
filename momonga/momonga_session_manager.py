@@ -8,17 +8,18 @@ from collections.abc import Callable
 from types import TracebackType
 from typing import Any, Self
 
-from .momonga_exception import (MomongaNeedToReopen,
+from .momonga_exception import (MomongaError,
+                                MomongaNeedToReopen,
                                 MomongaRuntimeError,
-                                       MomongaSkCommandCancelled,
-                                       MomongaSkCommandExecutionFailure,
-                                       MomongaSkJoinFailure,
-                                       MomongaSkScanFailure,
-                                       MomongaValueError,
-                                       MomongaXmitTimeout)
+                                MomongaSkCommandCancelled,
+                                MomongaSkCommandExecutionFailure,
+                                MomongaSkJoinFailure,
+                                MomongaSkScanFailure,
+                                MomongaValueError,
+                                MomongaXmitTimeout)
 from .momonga_device import parse_sk_line
 from .momonga_response import SkEventNum, SkParsedEvent, SkParsedRxUdp
-from .momonga_sk_wrapper import MomongaSkWrapper, PUBLISHER_STOPPED
+from .momonga_sk_wrapper import DEFAULT_SKSENDTO_SEC, MomongaSkWrapper, PUBLISHER_STOPPED
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,7 @@ class MomongaSessionManager:
                  reset_dev: bool = True,
                  scan_retries: int = 3,
                  join_retries: int = 3,
+                 sksendto_sec: int = DEFAULT_SKSENDTO_SEC,
                  ) -> None:
         self.dev = dev
         self.baudrate = baudrate
@@ -88,7 +90,7 @@ class MomongaSessionManager:
         self._join_retries = join_retries
 
         # the following value will be set a pyserial object.
-        self.skw = MomongaSkWrapper(dev, baudrate)
+        self.skw = MomongaSkWrapper(dev, baudrate, sksendto_sec)
 
         # the following values will be set by open() with skscan().
         self._smart_meter_mac: bytes | None = None
@@ -107,6 +109,7 @@ class MomongaSessionManager:
         self._xmit_allowed.set()
         self._rejoin_lock = threading.Lock()
         self._closing = False
+        self._close_lock = threading.Lock()
 
         self.on_meter_frame: Callable[[SkParsedRxUdp], None] | None = None
 
@@ -134,6 +137,8 @@ class MomongaSessionManager:
         self._closing = False
         try:
             self.skw.open()
+            # a close() that came while the port was opening had nothing to cancel
+            self._raise_if_closing()
 
             if self._reset_dev is True:
                 # to reset the specified wi-sun module.
@@ -183,25 +188,44 @@ class MomongaSessionManager:
             self._pkt_sbsc_q = queue.Queue()
             while not self.recv_q.empty():
                 self.recv_q.get()
-            while not self.notif_q.empty():
-                self.notif_q.get()
+            # a new queue rather than an emptied one: a reader of the last session
+            # may still be passing SESSION_ENDED on to the next reader there
+            self.notif_q = queue.Queue()
 
             self.receiver_exception = None
             self._receiver_th = threading.Thread(target=self._receiver, daemon=True)
             self.skw.subscribers.update({'pkt_sbsc_q': self._pkt_sbsc_q})
             self._receiver_th.start()
+            self._raise_if_closing()
 
             logger.info('A Momonga session is open.')
             return self
-        except Exception as e:
+        except BaseException as e:  # an interrupt must not leave the session up either
+            cut_short = self._closing and not isinstance(e, MomongaError)
             logger.error('Could not open a Momonga session. %s: %s', type(e).__name__, e)
-            self.close()
+            try:
+                self.close()
+            except Exception as err:
+                logger.warning('Failed to close the session that could not be opened. %s: %s',
+                               type(err).__name__, err)
+            if cut_short and isinstance(e, Exception):
+                # whatever the port says when it is closed in the middle of a call
+                raise MomongaSkCommandCancelled('The session was closed while it was'
+                                                ' being opened.') from e
             raise
+
+    def _raise_if_closing(self) -> None:
+        if self._closing:
+            raise MomongaSkCommandCancelled('The session was closed while it was being opened.')
 
     def close(self) -> None:
         logger.info('Closing the Momonga session...')
         self._closing = True
+        with self._close_lock:
+            self._close_locked()
+        logger.info('The Momonga session is closed.')
 
+    def _close_locked(self) -> None:
         rejoin_lock_acquired = self._rejoin_lock.acquire(timeout=_REJOIN_LOCK_LIMIT)
         if not rejoin_lock_acquired:
             logger.warning('Failed to acquire "_rejoin_lock".')
@@ -235,13 +259,16 @@ class MomongaSessionManager:
             self.skw.subscribers.pop('pkt_sbsc_q')
 
         self._force_open_gates()
-        self.notif_q.put(SESSION_ENDED)
+        self._announce_the_end()
 
         if rejoin_lock_acquired and self._rejoin_lock.locked():
             logger.error('"_rejoin_lock" is unexpectedly locked.')
 
         self.skw.close()
-        logger.info('The Momonga session is closed.')
+
+    def _announce_the_end(self) -> None:
+        self.notif_q.put(SESSION_ENDED)
+        self.recv_q.put(SESSION_ENDED)
 
     def _receiver(self) -> None:
         logger.debug('A packet receiver has been started.')
@@ -264,6 +291,8 @@ class MomongaSessionManager:
                         self._close_session_gate()
                     elif num == SkEventNum.rejoin_failed:
                         logger.warning('Could not rejoin the PAN.')
+                        # requests wait for the rejoin below rather than failing
+                        self._close_session_gate()
                         if not self._rejoin_lock.acquire(timeout=_REJOIN_LOCK_LIMIT):
                             logger.warning('Gave up rejoining the PAN. The session is being closed.')
                             continue
@@ -306,12 +335,14 @@ class MomongaSessionManager:
                     elif num == SkEventNum.rate_limit_released:
                         logger.debug('The transmission rate limit has been released.')
                         self._open_rate_gate()
+                    elif num == SkEventNum.session_end_requested:
+                        logger.warning('The smart meter asked to end the PANA session.')
                     elif num == SkEventNum.session_closed:
                         self._close_session_gate()
                         logger.debug('The PANA session has been closed successfully.')
                     elif num == SkEventNum.no_session:
                         self._close_session_gate()
-                        logger.warning('There was no PANA session to close.')
+                        logger.warning('The PANA session ended without an answer from the smart meter.')
                     elif num in (SkEventNum.tx_done, SkEventNum.neighbor_discovery):
                         if not self._is_restricted_to_xmit():
                             self.recv_q.put(parsed)
@@ -331,7 +362,8 @@ class MomongaSessionManager:
         except Exception as e:
             logger.error('An exception was raised from the receiver thread. %s: %s', type(e).__name__, e)
             self.receiver_exception = e
-            self.notif_q.put(SESSION_ENDED)
+            self._announce_the_end()
+            self._force_open_gates()  # whoever waits there finds the exception
 
         logger.debug('The packet receiver has been stopped.')
 
@@ -380,6 +412,7 @@ class MomongaSessionManager:
                 raise MomongaNeedToReopen('Transmission rights could not be acquired. Close Momonga and open it again.')
             else:
                 logger.debug('Transmission gate is open.')
+                self.raise_if_receiver_died()
 
             try:
                 if not self.session_established:

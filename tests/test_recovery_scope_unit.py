@@ -28,7 +28,7 @@ def _run(mo, request_side_effect, reopen_side_effect=None):
 
     with patch.object(mo, '_request', side_effect=counted), \
             patch.object(mo, 'reopen', side_effect=reopen_side_effect) as reopen, \
-            patch('momonga.momonga.time.sleep'):
+            patch.object(mo, '_closed_during', return_value=False):
         try:
             result = mo._request_with_recovery(EchonetServiceCode.get, [])
             raised = None

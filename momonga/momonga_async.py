@@ -3,7 +3,6 @@ import collections
 import datetime
 import functools
 import logging
-import math
 import time
 
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +12,8 @@ from typing import Any, Self, TypeVar
 
 from .momonga import Momonga
 from .momonga_echonet_enum import EchonetPropertyCode
-from .momonga_exception import MomongaRuntimeError
+from .momonga_exception import MomongaRuntimeError, MomongaValueError
+from .momonga_sk_wrapper import DEFAULT_SKSENDTO_SEC
 
 logger = logging.getLogger(__name__)
 
@@ -56,9 +56,12 @@ class AsyncMomonga:
                  max_workers: int = _DEFAULT_MAX_WORKERS,
                  scan_retries: int = 3,
                  join_retries: int = 3,
+                 sksendto_sec: int = DEFAULT_SKSENDTO_SEC,
                  ) -> None:
+        if max_workers < 1:
+            raise MomongaValueError('max_workers must be 1 or more, not %s' % max_workers)
         self._sync = Momonga(rbid, pwd, dev, baudrate, reset_dev, reopen_delays,
-                             scan_retries, join_retries)
+                             scan_retries, join_retries, sksendto_sec)
         self._orphaned: collections.deque[tuple[Momonga.Notification, Any]] = collections.deque()
         self._executor = ThreadPoolExecutor(max_workers=max_workers,
                                             thread_name_prefix='momonga')
@@ -81,7 +84,7 @@ class AsyncMomonga:
 
     @property
     def xmit_retries(self) -> int:
-        """How many times one request is sent again before it is given up on.
+        """How many times one request may be sent, the first time included.
 
         Running out raises MomongaNeedToReopen.
         """
@@ -92,24 +95,26 @@ class AsyncMomonga:
         self._sync.xmit_retries = value
 
     @property
-    def recv_timeout(self) -> int | float:
+    def recv_timeout(self) -> int | float | None:
         """Seconds to wait for an answer before sending the request again.
 
-        Multiplied by xmit_retries, this is roughly how long a silent meter is
-        waited on, not counting time spent waiting to transmit, which
-        xmit_timeout bounds.
+        None waits as long as the specification asks a controller to: 20
+        seconds, or 60 for more than one property or for a history. Multiplied
+        by xmit_retries, this is roughly how long a silent meter is waited on,
+        not counting time spent waiting to transmit, which xmit_timeout bounds.
         """
         return self._sync.recv_timeout
 
     @recv_timeout.setter
-    def recv_timeout(self, value: int | float) -> None:
+    def recv_timeout(self, value: int | float | None) -> None:
         self._sync.recv_timeout = value
 
     @property
     def xmit_timeout(self) -> int | float:
         """Seconds one request may spend waiting to transmit.
 
-        Zero gives up without waiting. The longest wait the gate itself will run
+        The time the module takes to accept the packet counts too, so zero sends
+        nothing and fails every request. The longest wait the gate itself will run
         is 3600. Exceeding it raises MomongaXmitTimeout, which reopen_delays
         covers. The allowance is for the whole request, not for each retry.
         """
@@ -181,8 +186,21 @@ class AsyncMomonga:
         return self._sync.rssi
 
     async def __aenter__(self) -> Self:
-        await self._run(self._sync.open, executor=self._life_executor)
+        try:
+            await self._run(self._sync.open, executor=self._life_executor)
+        except asyncio.CancelledError:
+            # __aexit__ is not called for a block that was never entered, and the
+            # thread opening the session would go on to leave it open
+            await asyncio.shield(self._run(self._close_quietly, executor=self._life_executor))
+            raise
         return self
+
+    def _close_quietly(self) -> None:
+        try:
+            self._sync.close()
+        except Exception as e:
+            logger.warning('Failed to close the session whose opening was cancelled. %s: %s',
+                           type(e).__name__, e)
 
     async def __aexit__(self,
                         exc_type: type[BaseException] | None,
@@ -202,8 +220,9 @@ class AsyncMomonga:
             self._notif_executor.shutdown(wait=False)
             self._life_executor.shutdown(wait=False)
 
-    async def open(self) -> None:
+    async def open(self) -> Self:
         await self._run(self._sync.open, executor=self._life_executor)
+        return self
 
     async def close(self) -> None:
         await self._run(self._sync.close, executor=self._life_executor)
@@ -224,14 +243,8 @@ class AsyncMomonga:
             poll: int | float = _NOTIFICATION_POLL
             if deadline is not None:
                 poll = min(poll, max(0.0, deadline - time.monotonic()))
-            # the poll slice is this loop's business; the reply may use what the
-            # caller actually allowed, which is everything when they set no timeout
-            reply_budget = (math.inf if deadline is None
-                            else max(0.0, deadline - time.monotonic()))
             reading: asyncio.Future[Momonga.Notification | None] = self._run(
-                self._sync._read_notification,  # pyright: ignore[reportPrivateUsage]
-                poll, reply_budget,
-                executor=self._notif_executor)
+                self._sync.get_notification, poll, executor=self._notif_executor)
             try:
                 notif = await asyncio.shield(reading)
             except asyncio.CancelledError:
@@ -335,7 +348,7 @@ class AsyncMomonga:
     async def set_day_for_historical_data_1(self, day: int = 0) -> None:
         await self._run(self._sync.set_day_for_historical_data_1, day)
 
-    async def get_day_for_historical_data_1(self) -> int:
+    async def get_day_for_historical_data_1(self) -> int | None:
         return await self._run(self._sync.get_day_for_historical_data_1)
 
     async def get_instantaneous_power(self) -> int | None:
@@ -354,7 +367,7 @@ class AsyncMomonga:
             self,
             timestamp: datetime.datetime | None = None,
             num_of_data_points: int = 12,
-    ) -> list[dict[str, datetime.datetime | dict[str, int | float | None]]]:
+    ) -> list[dict[str, datetime.datetime | None | dict[str, int | float | None]]]:
         return await self._run(
             self._sync.get_historical_cumulative_energy_2, timestamp, num_of_data_points)
 
@@ -371,7 +384,7 @@ class AsyncMomonga:
             self,
             timestamp: datetime.datetime | None = None,
             num_of_data_points: int = 10,
-    ) -> list[dict[str, datetime.datetime | dict[str, int | float | None]]]:
+    ) -> list[dict[str, datetime.datetime | None | dict[str, int | float | None]]]:
         return await self._run(
             self._sync.get_historical_cumulative_energy_3, timestamp, num_of_data_points)
 

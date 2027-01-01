@@ -95,9 +95,10 @@ class TestRequestToGetSaysWhatWentWrong(TimeBoxedTestCase):
                       result[EPC.cumulative_energy_measured_at_fixed_time])
 
     def test_a_parser_raising_a_momonga_error_keeps_its_own_type(self):
-        with self.assertRaises(MomongaRuntimeError) as caught:
+        with self.assertRaises(MomongaResponseNotExpected) as caught:
             self._request_to_get(EPC.unit_for_cumulative_energy, b'\xff')  # undefined unit
-        self.assertNotIsInstance(caught.exception, MomongaResponseNotExpected)
+        self.assertIn('not defined', str(caught.exception))
+        self.assertIsNone(caught.exception.__cause__)  # passed on, not wrapped again
 
 
 if __name__ == '__main__':

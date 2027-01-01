@@ -11,6 +11,7 @@ class SkEventNum(IntEnum):
     tx_done             = 0x21
     rejoin_failed       = 0x24
     rejoined            = 0x25
+    session_end_requested = 0x26
     session_closed      = 0x27
     no_session          = 0x28
     session_lifetime    = 0x29
@@ -47,8 +48,6 @@ class SkParsedRxUdp:
     data: bytes
     lqi: int | None = None
     rssi: float | None = None
-
-
 
 
 class MomongaSkResponseBase:

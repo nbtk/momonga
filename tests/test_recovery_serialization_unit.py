@@ -55,7 +55,7 @@ class TestConcurrentRecovery(TimeBoxedTestCase):
 
         with patch.object(Momonga, REQUEST, side_effect=MomongaNeedToReopen('down')), \
              patch.object(mo, 'reopen', lambda: calls.append(1)), \
-             patch('momonga.momonga.time.sleep', another_thread_rebuilds_it):
+             patch.object(mo, '_closed_during', another_thread_rebuilds_it):
             with self.assertRaises(MomongaNeedToReopen):
                 mo.get_instantaneous_power()
 
