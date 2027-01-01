@@ -1,6 +1,6 @@
 import setuptools
 
-VERSION = '1.0.0'
+VERSION = '1.0.0rc1'
 REPOSITORY = 'https://github.com/nbtk/momonga'
 
 with open('README.md', 'r', encoding='utf-8') as f:
@@ -22,7 +22,7 @@ setuptools.setup(
     author='nbtk',
     license_expression='MIT',
     classifiers=[
-        'Development Status :: 5 - Production/Stable',
+        'Development Status :: 4 - Beta',
         'Programming Language :: Python :: 3',
         'Programming Language :: Python :: 3.11',
         'Programming Language :: Python :: 3.12',
