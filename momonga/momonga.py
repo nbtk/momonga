@@ -390,9 +390,15 @@ class Momonga:
         if one did but the session never came up, MomongaNeedToReopen if it did and
         then the meter did not answer. scan_retries and join_retries raise both the
         time and the number of chances.
+
+        Where there is a session already, or one that was lost, this is reopen().
         """
         with self._until_closed(), self._my_turn() as wanted:
-            if wanted:
+            if wanted and (self.is_open or self._local.life.lost) and not self._is_rebuilding():
+                # the others are to wait for it, not to be told that nobody opened it
+                with self._rebuilding():
+                    self._reopen_locked()
+            elif wanted:
                 self._open_locked()
         return self
 
@@ -412,14 +418,7 @@ class Momonga:
 
     def _open_locked(self) -> None:
         life: _Life = self._local.life
-        if not self._is_rebuilding():
-            life.lost = False
         logger.info('Opening Momonga.')
-        if self.is_open:
-            logger.debug('There is a session already. It makes way for the new one.')
-            self._end_session()
-            # a request that waits to replace the old one must be able to tell
-            self.session_manager = self._new_session_manager()
         self.lqi = None
         self.rssi = None
         session_manager = self.session_manager
@@ -510,6 +509,7 @@ class Momonga:
             except Exception:
                 logger.debug('Error closing Momonga during reopen (ignored)', exc_info=True)
 
+            # a request that waits to replace the old one must be able to tell
             self.session_manager = self._new_session_manager()
             self.open()
         except BaseException:

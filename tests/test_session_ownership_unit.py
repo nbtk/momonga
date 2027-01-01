@@ -944,27 +944,28 @@ class TestWhatOthersSeeWhileTheSessionIsRebuilt(_WithAModule, TimeBoxedTestCase)
         reader.join(5)
         self.assertIsInstance(out[0], MomongaNeedToReopen)
 
-    def test_opening_or_closing_by_hand_settles_a_lost_session(self):
-        for settle in ('open', 'close'):
-            with self.subTest(settle=settle):
-                module = self._module()
-                mo = self._momonga(module)
-                mo.open()
-                module.pan_found = False
-                with self.assertRaises(MomongaSkScanFailure):
-                    mo.reopen()
-                with self.assertRaises(MomongaNeedToReopen):
-                    mo.get_instantaneous_power()
+    def test_a_lost_session_stays_lost_until_it_is_opened_or_closed(self):
+        module = self._module()
+        mo = self._momonga(module)
+        mo.open()
+        module.pan_found = False
+        for again in (mo.reopen, mo.open):
+            with self.assertRaises(MomongaSkScanFailure):
+                again()
+            with self.assertRaises(MomongaNeedToReopen):
+                mo.get_instantaneous_power()
 
-                if settle == 'close':
-                    mo.close()
-                else:
-                    with self.assertRaises(MomongaSkScanFailure):
-                        mo.open()
+        module.pan_found = True
+        mo.open()
+        self.assertFalse(mo._life.lost)
+        self.assertEqual(mo.get_instantaneous_power(), 500)
 
-                with self.assertRaises(MomongaRuntimeError) as caught:
-                    mo.get_instantaneous_power()
-                self.assertNotIsInstance(caught.exception, MomongaNeedToReopen)
+        module.pan_found = False
+        with self.assertRaises(MomongaSkScanFailure):
+            mo.reopen()
+        mo.close()
+        with self.assertRaises(MomongaRuntimeError):
+            mo.get_instantaneous_power()
 
     def test_a_session_nobody_rebuilds_is_lost_rather_than_never_opened(self):
         module = self._module()
@@ -1068,6 +1069,56 @@ class TestTheSessionIsRebuiltOnlyOnce(_WithAModule, TimeBoxedTestCase):
         _until(lambda: module.connected == 1)
         self.assertEqual(module.count('SKTERM'), 1)
         self.assertEqual(mo.get_instantaneous_power(), 500)
+
+    def test_to_the_others_opening_again_is_a_rebuild(self):
+        for lost in (False, True):
+            with self.subTest(lost=lost):
+                module = self._module()
+                mo = self._momonga(module)
+                mo.open()
+                if lost:
+                    module.pan_found = False
+                    with self.assertRaises(MomongaSkScanFailure):
+                        mo.reopen()
+                    module.pan_found = True
+                scans, held = module.count('SKSCAN'), threading.Event()
+
+                def slowly(name, held=held):
+                    if name == 'SKSCAN':
+                        held.wait(5)
+
+                module.hook = slowly
+                opener, opened = _in_thread(mo.open)
+                _until(lambda: module.count('SKSCAN') > scans)
+
+                with self.assertRaises(MomongaNeedToReopen):
+                    mo.get_instantaneous_power()
+                reader, out = _in_thread(lambda: mo.get_notification(timeout=10))
+                reader.join(0.1)
+                self.assertTrue(reader.is_alive())
+
+                held.set()
+                opener.join(10)
+                self.assertEqual(opened, [mo])
+                module.frame(AN_INF)
+                reader.join(5)
+                self.assertEqual(out[0]['properties'], {0xE7: 7})
+                mo.close()
+
+    def test_a_port_that_does_not_close_is_no_reason_not_to_open_again(self):
+        module = self._module()
+        mo = self._momonga(module)
+        mo.open()
+        close = mo.session_manager.close
+
+        def failing():
+            close()
+            raise OSError(5, 'gone')
+
+        with patch.object(mo.session_manager, 'close', failing):
+            mo.open()
+        self.assertEqual(mo.get_instantaneous_power(), 500)
+        mo.close()
 
 
 class TestAnOpeningThatFailsLeavesNothingOpen(_WithAModule, TimeBoxedTestCase):
