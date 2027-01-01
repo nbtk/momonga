@@ -8,7 +8,11 @@ import unittest
 from unittest.mock import patch
 
 from momonga.momonga import Momonga
-from momonga.momonga_exception import MomongaNeedToReopen, MomongaResponseNotPossible
+from momonga.momonga_exception import (
+    MomongaNeedToReopen,
+    MomongaResponseNotExpected,
+    MomongaResponseNotPossible,
+)
 from tests._timebox import TimeBoxedTestCase
 
 INIT = '_init_energy_unit'
@@ -37,6 +41,8 @@ def _trace(mo, coefficient_supported, listed=False):
         events.append('9F')
         if listed is None:
             raise MomongaResponseNotPossible('not even this')
+        if isinstance(listed, Exception):
+            raise listed
         return {0xD3} if listed else set()
 
     with patch.object(mo, 'get_unit_for_cumulative_energy', unit), \
@@ -67,6 +73,17 @@ class TestTransmissionSpacing(TimeBoxedTestCase):
         mo = _make_mo()
         _trace(mo, coefficient_supported=False, listed=None)
         self.assertEqual(mo.energy_coefficient, 1)
+
+    def test_a_list_that_cannot_be_read_does_not_keep_the_meter_from_opening(self):
+        mo = _make_mo()
+        with self.assertLogs('momonga.momonga', 'WARNING') as logs:
+            _trace(mo, coefficient_supported=False, listed=MomongaResponseNotExpected('cut short'))
+        self.assertEqual(mo.energy_coefficient, 1)
+        self.assertIn('coefficient of 1', logs.output[0])
+
+    def test_a_meter_that_stopped_answering_is_not_taken_to_have_none(self):
+        with self.assertRaises(MomongaNeedToReopen):
+            _trace(_make_mo(), coefficient_supported=False, listed=MomongaNeedToReopen('silent'))
 
     def test_an_unsupported_coefficient_falls_back_to_one(self):
         mo = _make_mo()

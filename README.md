@@ -470,7 +470,7 @@ PANAセッションを一度終了し、張り直す。`MomongaNeedToReopen`を�
 
 - `momonga.is_open`: セッションが開いているか（`bool`）。`momonga.open()`が積算電力量の単位と係数を取得し終えたときに`True`になる。電波の途絶などでセッションが失われても、`close()`か再接続が行われるまでは`True`のままになる。リクエストが`MomongaNeedToReopen`で失敗しても`False`にはならないので、通信できるかどうかの判定には使えない
 - `momonga.energy_unit`: 積算電力量の単位（1 kWhに対する乗率、`int | float`）。`momonga.open()`が取得する
-- `momonga.energy_coefficient`: 積算電力量の係数（`int`）。`momonga.open()`が取得する。スマートメーターが係数（EPC: 0xD3）をサポートしていないときは1。サポートしているのに取得できなかったときは、`momonga.open()`が`MomongaNeedToReopen`を送出する
+- `momonga.energy_coefficient`: 積算電力量の係数（`int`）。`momonga.open()`が取得する。スマートメーターが係数（EPC: 0xD3）をサポートしていないときは1。サポートしているのに取得できなかったときは、`momonga.open()`が`MomongaNeedToReopen`を送出する。サポートしているかどうかを読み取れなかったときは、警告をログに出して1とする
 
 ## momonga.lqi / momonga.rssi
 最後にスマートメーターから届いたパケットの受信品質。通知や、読み捨てた応答も含む。読み取り専用。

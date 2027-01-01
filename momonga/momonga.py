@@ -224,6 +224,11 @@ class Momonga:
                     in self.get_properties_to_get_values())
         except MomongaResponseNotPossible:
             return False
+        except MomongaResponseNotExpected as e:
+            # it would be as unreadable next time, and the meter could never be opened
+            logger.warning('The smart meter gave no coefficient for its cumulative energy, and its'
+                           ' list of properties cannot be read. Assuming a coefficient of 1. %s', e)
+            return False
 
     @property
     def xmit_retries(self) -> int:
