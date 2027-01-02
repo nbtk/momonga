@@ -92,12 +92,6 @@ _PARTIAL_LINE_LIMIT = 30
 # what can only be the start of a line, whatever was there before it
 _LINE_STARTS = (b'EVENT ', b'ERXUDP ', b'OK', b'FAIL ')
 
-# what SKSENDTO does where it has no key for the destination: 1 sends nothing,
-# 2 sends in the clear. Both encrypt where it has one. 0 never encrypts, and a
-# meter has no use for it
-SKSENDTO_SEC_ENCRYPTED = 1
-DEFAULT_SKSENDTO_SEC = 2
-
 # SKSCAN's window doubles with each step of DURATION, so widening it without
 # a stop turns a handful of retries into hours. Three steps is what the
 # estimates below were written for; past that a retry repeats the widest
@@ -156,11 +150,9 @@ class MomongaSkWrapper:
     def __init__(self,
                  dev: str,
                  baudrate: int = 115200,
-                 sksendto_sec: int = DEFAULT_SKSENDTO_SEC,
                  ) -> None:
         self.dev = dev
         self.baudrate = baudrate
-        self.sksendto_sec = sksendto_sec
 
         self._ser: serial.SerialBase | None = None
         self._publisher_th_breaker = False
@@ -697,16 +689,14 @@ class MomongaSkWrapper:
                  data: bytes,
                  handle: int = 1,
                  port: int = ECHONET_LITE_PORT,
-                 sec: int | None = None,
+                 sec: int = 2,
                  side: int = 0,
                  timeout: int | float | None = _SK_COMMAND_LIMIT,
                  lock_timeout: int | float = -1,
                  deadline: float | None = None,
                  ) -> None:
         self.exec_command(
-            self.device_strategy.sksendto_args(handle, ip6_addr, port,
-                                               self.sksendto_sec if sec is None else sec,
-                                               side, len(data)),
+            self.device_strategy.sksendto_args(handle, ip6_addr, port, sec, side, len(data)),
             payload=data,
             timeout=timeout,
             lock_timeout=lock_timeout,

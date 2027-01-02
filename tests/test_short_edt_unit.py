@@ -193,25 +193,5 @@ class TestTheShortReadingDoesNotReachTheCaller(TimeBoxedTestCase):
             123456.7)
 
 
-class TestATooLongNumberIsNotRead(TimeBoxedTestCase):
-    """Read whole, one byte more makes it 256 times as large."""
-
-    def test_it_is_refused(self):
-        for parse, edt in ((Parser.parse_instantaneous_power, b'\x00\x00\x01\xf4'),
-                           (Parser.parse_operation_status, b'\x30'),
-                           (Parser.parse_fault_status, b'\x42'),
-                           (Parser.parse_coefficient_for_cumulative_energy, b'\x00\x00\x00\x01'),
-                           (Parser.parse_number_of_effective_digits_for_cumulative_energy, b'\x06'),
-                           (Parser.parse_unit_for_cumulative_energy, b'\x01'),
-                           (Parser.parse_day_for_historical_data_1, b'\x01'),
-                           (lambda e: Parser.parse_measured_cumulative_energy(e, 1, 1), b'\x00\x00\x01\xf4'),
-                           (lambda e: Parser.parse_cumulative_energy_measured_at_fixed_time(e, 1, 1),
-                            b'\x07\xea\x08\x1d\x0c\x00\x00\x00\x00\x01\xf4')):
-            with self.subTest(edt=edt.hex()):
-                parse(edt)
-                with self.assertRaises(MomongaResponseNotExpected):
-                    parse(edt + b'\x00')
-
-
 if __name__ == '__main__':
     unittest.main()

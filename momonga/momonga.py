@@ -2,9 +2,7 @@ import datetime
 import builtins
 import collections
 import contextlib
-import itertools
 import logging
-import math
 import queue
 import threading
 import time
@@ -37,7 +35,6 @@ from .momonga_response import SkEventNum, SkTxResult, SkParsedEvent, SkParsedRxU
 from .momonga_session_manager import (GATE_WAIT_LIMIT, require_count,
                                       MomongaSessionManager,
                                       SESSION_ENDED)
-from .momonga_sk_wrapper import DEFAULT_SKSENDTO_SEC, SKSENDTO_SEC_ENCRYPTED
 
 _Parsed = TypeVar('_Parsed')
 
@@ -54,17 +51,6 @@ _REPLY_AS = {CONTROLLER_EOJ: CONTROLLER_EOJ,
              _NODE_PROFILE_EOJ[:2] + b'\x00': _NODE_PROFILE_EOJ}
 
 
-def _require_seconds(name: str, value: int | float) -> None:
-    if not math.isfinite(value):
-        raise MomongaValueError('%s must be a finite number of seconds, not %s' % (name, value))
-
-
-def _require_str(name: str, value: object) -> None:
-    # not the value itself, which may be a credential
-    if not isinstance(value, str):
-        raise MomongaValueError('%s must be a string, not %s' % (name, type(value).__name__))
-
-
 def _in_hex(epc: object) -> str:
     return '%02X' % epc if isinstance(epc, int) else repr(epc)
 
@@ -73,18 +59,11 @@ class _ReplayableIterator:
     def __init__(self, source: Iterable[float]) -> None:
         self._source = source
         self._seen: list[float] = []
-        self._lock = threading.Lock()
 
     def __iter__(self) -> Iterator[float]:
-        source = iter(self._source)
-        for i in itertools.count():
-            with self._lock:  # two requests may be recovering at once
-                if i == len(self._seen):
-                    try:
-                        self._seen.append(next(source))
-                    except StopIteration:
-                        return
-                delay = self._seen[i]
+        yield from self._seen
+        for delay in self._source:
+            self._seen.append(delay)
             yield delay
 
 
@@ -140,11 +119,7 @@ class Momonga:
                  reopen_delays: Iterable[float] | Callable[[], Iterable[float]] | None = None,
                  scan_retries: int = 3,
                  join_retries: int = 3,
-                 *,
-                 require_encryption: bool = False,
                  ) -> None:
-        for name, value in (('rbid', rbid), ('pwd', pwd), ('dev', dev)):
-            _require_str(name, value)
         self.xmit_retries = 12
         self.recv_timeout = 12
         self.xmit_timeout = 300
@@ -186,14 +161,12 @@ class Momonga:
         self._reset_dev: bool = reset_dev
         self._scan_retries = scan_retries
         self._join_retries = join_retries
-        self._sksendto_sec = (SKSENDTO_SEC_ENCRYPTED if require_encryption
-                              else DEFAULT_SKSENDTO_SEC)
         self.session_manager = self._new_session_manager()
 
     def _new_session_manager(self) -> MomongaSessionManager:
         return MomongaSessionManager(self._rbid, self._pwd, self._dev, self._baudrate,
                                      self._reset_dev, self._scan_retries,
-                                     self._join_retries, self._sksendto_sec)
+                                     self._join_retries)
 
     def _init_energy_unit(self) -> None:
         logger.debug('Initializing the energy unit and coefficient.')
@@ -216,11 +189,6 @@ class Momonga:
             return (EchonetPropertyCode.coefficient_for_cumulative_energy
                     in self.get_properties_to_get_values())
         except MomongaResponseNotPossible:
-            return False
-        except MomongaResponseNotExpected as e:
-            # it would be as unreadable next time, and the meter could never be opened
-            logger.warning('The smart meter gave no coefficient for its cumulative energy, and its'
-                           ' list of properties cannot be read. Assuming a coefficient of 1. %s', e)
             return False
 
     @property
@@ -251,7 +219,6 @@ class Momonga:
     def recv_timeout(self, value: int | float) -> None:
         if value is None:  # pyright: ignore[reportUnnecessaryComparison]
             raise MomongaValueError('recv_timeout must be a number of seconds.')
-        _require_seconds('recv_timeout', value)
         if value <= 0:
             raise MomongaValueError('recv_timeout must be more than 0, not %s' % value)
         self._recv_timeout = value
@@ -274,7 +241,6 @@ class Momonga:
             raise MomongaValueError('xmit_timeout must be a number of seconds.'
                                     ' Use %s for the longest wait the gate will run.'
                                     % GATE_WAIT_LIMIT)
-        _require_seconds('xmit_timeout', value)
         if value < 0:
             raise MomongaValueError('xmit_timeout must not be negative, not %s' % value)
         self._xmit_timeout = value
@@ -291,7 +257,6 @@ class Momonga:
 
     @internal_xmit_interval.setter
     def internal_xmit_interval(self, value: int | float) -> None:
-        _require_seconds('internal_xmit_interval', value)
         if value < 0:
             raise MomongaValueError('internal_xmit_interval must not be negative, not %s' % value)
         self._internal_xmit_interval = value

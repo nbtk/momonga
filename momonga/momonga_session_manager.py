@@ -20,7 +20,7 @@ from .momonga_exception import (MomongaNeedToReopen,
                                 MomongaXmitTimeout)
 from .momonga_device import parse_sk_line
 from .momonga_response import SkEventNum, SkParsedEvent, SkParsedRxUdp
-from .momonga_sk_wrapper import DEFAULT_SKSENDTO_SEC, MomongaSkWrapper, PUBLISHER_STOPPED
+from .momonga_sk_wrapper import MomongaSkWrapper, PUBLISHER_STOPPED
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +79,6 @@ class MomongaSessionManager:
                  reset_dev: bool = True,
                  scan_retries: int = 3,
                  join_retries: int = 3,
-                 sksendto_sec: int = DEFAULT_SKSENDTO_SEC,
                  ) -> None:
         self.dev = dev
         self.baudrate = baudrate
@@ -94,7 +93,7 @@ class MomongaSessionManager:
         self._scan_retries = scan_retries
         self._join_retries = join_retries
 
-        self.skw = MomongaSkWrapper(dev, baudrate, sksendto_sec)
+        self.skw = MomongaSkWrapper(dev, baudrate)
 
         # the following values will be set by open() with skscan().
         self._smart_meter_mac: bytes | None = None

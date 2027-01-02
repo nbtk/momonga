@@ -1256,38 +1256,5 @@ class TestTheAsyncWrapper(_WithAModule, TimeBoxedAsyncTestCase):
                 AsyncMomonga('', '', '/dev/ttyUSB0', max_workers=count)
 
 
-class TestWhereTheKeyIsNotThere(_WithAModule, TimeBoxedTestCase):
-    """What SKSENDTO is asked to do without a key is the caller's to choose."""
-
-    def _secs(self, **kwargs):
-        module = self._module()
-        self._momonga(module, **kwargs).open()
-        return {line.split()[4] for line in module.lines if line.startswith('SKSENDTO')}
-
-    def test_it_stays_as_it_was_unless_asked(self):
-        self.assertEqual(self._secs(), {'2'})
-
-    def test_it_can_be_told_never_to_send_in_the_clear(self):
-        self.assertEqual(self._secs(require_encryption=True), {'1'})
-
-    def test_it_survives_a_reopen(self):
-        module = self._module()
-        mo = self._momonga(module, require_encryption=True)
-        mo.open()
-        mo.reopen()
-        self.assertEqual({line.split()[4] for line in module.lines
-                          if line.startswith('SKSENDTO')}, {'1'})
-
-    def test_the_async_one_passes_it_on(self):
-        amo = AsyncMomonga('', '', '/dev/ttyUSB0', require_encryption=True)
-        self.assertEqual(amo._sync.session_manager.skw.sksendto_sec, 1)
-
-    def test_it_is_given_by_name_only(self):
-        # the two classes differ in what comes after reopen_delays
-        for cls, before in ((Momonga, (3, 3)), (AsyncMomonga, (None, 3, 3))):
-            with self.subTest(cls=cls.__name__), self.assertRaises(TypeError):
-                cls('', '', '/dev/ttyUSB0', 115200, True, None, *before, True)
-
-
 if __name__ == '__main__':
     unittest.main()

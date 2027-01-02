@@ -26,16 +26,6 @@ JST = datetime.timezone(datetime.timedelta(hours=9))
 
 class TestTheConstructor(TimeBoxedTestCase):
 
-    def test_credentials_that_were_never_set(self):
-        # what os.environ.get() gives for a variable that is not there
-        for cls in (Momonga, AsyncMomonga):
-            for args in ((None, 'secret', 'dev'), ('secret', None, 'dev'), ('secret', 'secret', None),
-                         (b'secret', 'secret', 'dev')):
-                with self.subTest(cls=cls.__name__, args=args):
-                    with self.assertRaises(MomongaValueError) as caught:
-                        cls(*args)
-                    self.assertNotIn('secret', str(caught.exception))
-
     def test_a_count_that_is_not_one(self):
         for name in ('scan_retries', 'join_retries'):
             for value in (0, 2.5, None, '3'):

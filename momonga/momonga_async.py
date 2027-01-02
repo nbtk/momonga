@@ -56,13 +56,10 @@ class AsyncMomonga:
                  max_workers: int = _DEFAULT_MAX_WORKERS,
                  scan_retries: int = 3,
                  join_retries: int = 3,
-                 *,
-                 require_encryption: bool = False,
                  ) -> None:
         require_count('max_workers', max_workers)
         self._sync = Momonga(rbid, pwd, dev, baudrate, reset_dev, reopen_delays,
-                             scan_retries, join_retries,
-                             require_encryption=require_encryption)
+                             scan_retries, join_retries)
         self._orphaned: collections.deque[tuple[Momonga.Notification, Any]] = collections.deque()
         self._executor = ThreadPoolExecutor(max_workers=max_workers,
                                             thread_name_prefix='momonga')

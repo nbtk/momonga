@@ -11,7 +11,6 @@ Run:
   python -m unittest tests/test_response_timer_unit.py -v
 """
 import dataclasses
-import math
 import threading
 import time
 import unittest
@@ -37,9 +36,7 @@ class TestValuesThatCannotWork(TimeBoxedTestCase):
     def test_they_are_refused_when_set(self):
         mo = Momonga('', '', '/dev/ttyUSB0')
         for name, bad in (('recv_timeout', None), ('recv_timeout', 0), ('recv_timeout', -1),
-                          ('recv_timeout', math.inf), ('recv_timeout', math.nan),
-                          ('xmit_timeout', math.inf), ('xmit_timeout', math.nan),
-                          ('internal_xmit_interval', -1), ('internal_xmit_interval', math.inf),
+                          ('internal_xmit_interval', -1),
                           ('xmit_retries', 0), ('xmit_retries', -1)):
             with self.subTest(name=name, value=bad):
                 before = getattr(mo, name)

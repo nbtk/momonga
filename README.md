@@ -360,7 +360,7 @@ asyncio.run(main())
 # API
 メソッドが返す日時は、すべて日本時間で、タイムゾーンの付かない`datetime`である。
 
-## momonga.Momonga(rbid: str, pwd: str, dev: str, baudrate: int = 115200, reset_dev: bool = True, reopen_delays: Iterable[float] | Callable[[], Iterable[float]] | None = None, scan_retries: int = 3, join_retries: int = 3, *, require_encryption: bool = False)
+## momonga.Momonga(rbid: str, pwd: str, dev: str, baudrate: int = 115200, reset_dev: bool = True, reopen_delays: Iterable[float] | Callable[[], Iterable[float]] | None = None, scan_retries: int = 3, join_retries: int = 3)
 Momongaクラスのインスタンス化。
 ### Arguments
 - rbid: BルートID
@@ -371,7 +371,6 @@ Momongaクラスのインスタンス化。
 - reopen_delays: `MomongaNeedToReopen` 発生時に再接続を試みるまでの待機秒数の列。`None` の場合は自動再接続しない。再接続が必要になるたびに列の先頭から使われる。再接続に失敗したときは次の待機秒数に進み、使い切ると`MomongaNeedToReopen`を送出する。負の値は、その順番が来たときに`MomongaValueError`になる。働くのはリクエストのあいだだけで、`momonga.open()`と通知の読み取りは対象外。`momonga.open()`の失敗は再接続されずにそのまま送出されるので、無人運転では呼び出し側で再試行すること。`MomongaConnectionFailure`のときは待ってから再試行する。待たずに繰り返しても、電波を使うだけで状況は変わらない。`MomongaNeedToReopen`は、多くの場合、つながったあとスマートメーターが数分間応答しなかったという意味なので、すぐに張り直してもよい。
 - scan_retries: PANのスキャンを繰り返す回数。1以上。使い切ると`MomongaSkScanFailure`を送出する
 - join_retries: PANAセッションの確立を試みる回数。1以上。1回あたり最大約40秒。使い切ると`MomongaSkJoinFailure`を送出する
-- require_encryption: 暗号化できないときに送信しないかどうか（デフォルト: False）。PANAセッションがあるあいだは、どちらでも暗号化して送信する。違いが出るのは、Wi-SUNモジュールがスマートメーターの暗号鍵を持っていないときで、Trueなら送信せず、Falseなら平文で送信する。この説明はBP35A1のコマンドリファレンスによる。他のWi-SUNモジュールでTrueにするときは、手元の機器で通信できることを確かめること
 
 e.g.
 ```python3
@@ -470,7 +469,7 @@ PANAセッションを一度終了し、張り直す。`MomongaNeedToReopen`を�
 
 - `momonga.is_open`: セッションが開いているか（`bool`）。`momonga.open()`が積算電力量の単位と係数を取得し終えたときに`True`になる。電波の途絶などでセッションが失われても、`close()`か再接続が行われるまでは`True`のままになる。リクエストが`MomongaNeedToReopen`で失敗しても`False`にはならないので、通信できるかどうかの判定には使えない
 - `momonga.energy_unit`: 積算電力量の単位（1 kWhに対する乗率、`int | float`）。`momonga.open()`が取得する
-- `momonga.energy_coefficient`: 積算電力量の係数（`int`）。`momonga.open()`が取得する。スマートメーターが係数（EPC: 0xD3）をサポートしていないときは1。サポートしているのに取得できなかったときは、`momonga.open()`が`MomongaNeedToReopen`を送出する。サポートしているかどうかを読み取れなかったときは、警告をログに出して1とする
+- `momonga.energy_coefficient`: 積算電力量の係数（`int`）。`momonga.open()`が取得する。スマートメーターが係数（EPC: 0xD3）をサポートしていないときは1。サポートしているのに取得できなかったときは、`momonga.open()`が`MomongaNeedToReopen`を送出する
 
 ## momonga.lqi / momonga.rssi
 最後にスマートメーターから届いたパケットの受信品質。通知や、読み捨てた応答も含む。読み取り専用。
@@ -903,7 +902,7 @@ async with momonga.AsyncMomonga(rbid, pwd, dev,
 
 `get_notification()`と`notifications()`はこの制限を受けない。1秒以下の単位で読み取りを区切っているため、キャンセルしても次の読み取りはすぐ始められる。読み取り済みの通知は次の呼び出しに引き継がれる。読み取りを同時に走らせた場合など、引き継がれる通知が複数になることもある。誰も読み出さないまま32件を超えると古いものから捨てられ、警告がログに出る。
 
-## momonga.AsyncMomonga(rbid: str, pwd: str, dev: str, baudrate: int = 115200, reset_dev: bool = True, reopen_delays: Iterable[float] | Callable[[], Iterable[float]] | None = None, max_workers: int = 4, scan_retries: int = 3, join_retries: int = 3, *, require_encryption: bool = False)
+## momonga.AsyncMomonga(rbid: str, pwd: str, dev: str, baudrate: int = 115200, reset_dev: bool = True, reopen_delays: Iterable[float] | Callable[[], Iterable[float]] | None = None, max_workers: int = 4, scan_retries: int = 3, join_retries: int = 3)
 AsyncMomongaクラスのインスタンス化。`max_workers`以外の引数は`Momonga`と同じ。
 ### Arguments
 - max_workers: 汎用プールのワーカー数。通知の読み取りとセッションの開閉は専用スレッドで動くのでこの数には含まれない。リクエストは内部で直列化されるため増やしても速くはならない。既定値は4（実行中のリクエスト1本と、放棄されたリクエストのための予備3本）
