@@ -161,22 +161,9 @@ class Momonga:
         self._pause(self.internal_xmit_interval)
         try:
             self.energy_coefficient = self.get_coefficient_for_cumulative_energy()
-        except MomongaResponseNotPossible as e:  # due to the property 0xD3 is optional.
-            # the meter says the same when it has one and cannot give it just
-            # now, and every reading would be out by that factor from then on
-            self._pause(self.internal_xmit_interval)
-            if self._has_coefficient():
-                raise MomongaNeedToReopen('The smart meter has a coefficient for its cumulative'
-                                          ' energy but did not give it.') from e
+        except MomongaResponseNotPossible:  # due to the property 0xD3 is optional.
             self.energy_coefficient = 1
         self._pause(self.internal_xmit_interval)
-
-    def _has_coefficient(self) -> bool:
-        try:
-            return (EchonetPropertyCode.coefficient_for_cumulative_energy
-                    in self.get_properties_to_get_values())
-        except MomongaResponseNotPossible:
-            return False
 
     @property
     def xmit_retries(self) -> int:

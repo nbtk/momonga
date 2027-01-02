@@ -15,9 +15,7 @@ from .momonga_exception import (MomongaError,
                                 MomongaIOError,
                                 MomongaNeedToReopen,
                                 MomongaRuntimeError,
-                                MomongaSkCommandBusy,
                                 MomongaSkCommandCancelled,
-                                MomongaSkCommandDeadlineExceeded,
                                 MomongaSkCommandFailedToExecute,
                                 MomongaSkCommandInvalidArgument,
                                 MomongaSkCommandInvalidSyntax,
@@ -390,22 +388,15 @@ class MomongaSkWrapper:
                      deadline: float | None = None,
                      should_stop: Callable[[], bool] | None = None,
                      ) -> list[str]:
-        masked = _mask_secrets(' '.join(command))
-        lock_timeout: int | float = -1
-        if deadline is not None:
-            lock_timeout = deadline - time.monotonic()
-            if lock_timeout <= 0:
-                raise MomongaSkCommandDeadlineExceeded(
-                    'Ran out of time before running: %s' % masked)
+        out_of_time = 'Ran out of time before running: %s' % _mask_secrets(' '.join(command))
+        lock_timeout = -1 if deadline is None else max(0.0, deadline - time.monotonic())
         if not self._acquire_cmd_lock(lock_timeout, should_stop):
-            raise MomongaSkCommandBusy('Another SK command is still running: %s'
-                                       % masked)
+            raise MomongaNeedToReopen(out_of_time)
         try:
             if deadline is not None:
                 left = deadline - time.monotonic()
                 if left <= 0:
-                    raise MomongaSkCommandDeadlineExceeded(
-                        'Ran out of time before running: %s' % masked)
+                    raise MomongaNeedToReopen(out_of_time)
                 timeout = left if timeout is None else min(timeout, left)
             return self._exec_command_locked(command, wait_until, timeout,
                                              payload, should_stop)

@@ -122,7 +122,7 @@ with momonga.Momonga(rbid, pwd, dev) as mo:
         time.sleep(60)
 ```
 
-BルートIDとパスワードはログに出ないが、DEBUGレベルのログにはスマートメーターのアドレスや製造番号を含む電文がそのまま出る。ログを公開の場に貼るときは確認すること。
+Wi-SUNモジュールに設定するBルートIDとパスワードは、ログでは伏せる。ただしDEBUGレベルのログには、スマートメーターとの電文がそのまま出る。アドレスや製造番号、`momonga.get_route_b_id()`で読み取った値も含まれる。ログを公開の場に貼るときは確認すること。
 
 # Exception
 何を捕捉し、どう対応するかは次のとおり。
@@ -169,12 +169,10 @@ PANをスキャンしたが見つからなかったときに送出される。�
 PANAセッションを確立できなかったときに送出される。BルートIDとパスワードを確認し、再試行すること。
 
 ## momonga.MomongaNeedToReopen
-スマートメーターに対してコマンドを送信できなかったなどの理由で、スマートメーターに再接続が必要なときに送出される例外の基底クラス。下記の4つがこれを継承する。原因は違うが、呼び出し側の対応は「セッションを張り直す」で共通なので、個別に列挙せずこれを捕捉すればよい。
+スマートメーターに対してコマンドを送信できなかったなどの理由で、スマートメーターに再接続が必要なときに送出される例外の基底クラス。下記の2つがこれを継承する。原因は違うが、呼び出し側の対応は「セッションを張り直す」で共通なので、個別に列挙せずこれを捕捉すればよい。
 
 - `MomongaXmitTimeout` — 制限時間内に送信権を得られない
-- `MomongaSkCommandBusy` — 別のSKコマンドが実行中で開始できない
 - `MomongaSkCommandCancelled` — `momonga.close()`が実行中のSKコマンドを打ち切った
-- `MomongaSkCommandDeadlineExceeded` — SKコマンドに使える時間を使い切った
 
 この基底クラス自身も、応答が得られない、応答を待つあいだにセッションが終わった、再接続に失敗してセッションが失われている、Wi-SUNモジュールがコマンドに応答しない、といった場合に直接送出される。再接続に失敗した場合を除き、`momonga.open()`の途中でも起こる。
 
@@ -183,23 +181,13 @@ PANAセッションを確立できなかったときに送出される。Bルー
 ## momonga.MomongaXmitTimeout
 `momonga.xmit_timeout`で指定した秒数のあいだにパケットを送信できなかったときに送出される。`MomongaNeedToReopen`のサブクラス。
 
-## momonga.MomongaSkCommandBusy
-別のSKコマンドが実行中で、制限時間内にコマンドを開始できなかったときに送出される。`MomongaNeedToReopen`のサブクラス。リクエストの送信中に起きたものは`MomongaXmitTimeout`に変換されて届き、元の例外は`__cause__`に入る。
-
 ## momonga.MomongaSkCommandCancelled
 `momonga.close()`がセッションを閉じるために、実行中のSKコマンドを打ち切ったときに送出される。`momonga.open()`の途中で他のスレッドが`momonga.close()`を呼んだときも、`momonga.open()`がこれを送出する。`MomongaNeedToReopen`のサブクラス。
-
-## momonga.MomongaSkCommandDeadlineExceeded
-SKコマンドを始める前に、そのコマンドに使える時間を使い切っていたときに送出される。Momongaは`momonga.close()`のSKTERM、再JOINのSKJOIN、パケット送信のSKSENDTOに期限を設けており、その期限が過ぎている場合、コマンドを送らずにこの例外を送出する。`MomongaNeedToReopen`のサブクラス。リクエストの送信中に起きたものは、`MomongaSkCommandBusy`と同じく`MomongaXmitTimeout`に変換されて届く。
-
-`MomongaSkCommandBusy`と紛らわしいが別物である。あちらは他のSKコマンドが実行中でロックを取れなかったという意味で、こちらはロックの状態とは無関係に時間が尽きたという意味である。
-
-`TimeoutError`を継承していないので、`asyncio.wait_for()`で自分が指定した待ち時間と取り違えることはない。
 
 ## momonga.MomongaTimeoutError
 `momonga.open()`の最初にWi-SUNモジュールの出力形式を確認するとき（`ROPT`、`WOPT`コマンド）、応答がなかったときに送出される。応答がないと判断するまでに約5分かかる。それ以外のコマンドに応答がないときは`MomongaNeedToReopen`になる。デバイスファイルのパスと、モジュールが正しく接続されているかを確認すること。
 
-この例外は`TimeoutError`のサブクラスでもある。Python 3.11以降`asyncio.TimeoutError`は`TimeoutError`と同じクラスなので、`await`を`asyncio.wait_for()`で囲んで`asyncio.TimeoutError`を捕捉していると、自分が指定した待ち時間が尽きた場合と区別できない。区別が必要なら`MomongaTimeoutError`を先に捕捉すること。なお`MomongaXmitTimeout`と`MomongaSkCommandBusy`は`TimeoutError`を継承していないので、この問題は起きない。
+この例外は`TimeoutError`のサブクラスでもある。Python 3.11以降`asyncio.TimeoutError`は`TimeoutError`と同じクラスなので、`await`を`asyncio.wait_for()`で囲んで`asyncio.TimeoutError`を捕捉していると、自分が指定した待ち時間が尽きた場合と区別できない。区別が必要なら`MomongaTimeoutError`を先に捕捉すること。なお`MomongaXmitTimeout`は`TimeoutError`を継承していないので、この問題は起きない。
 
 ## momonga.MomongaIOError
 シリアルデバイスそのものが失敗したときに送出される。デバイスファイルが存在しない、権限がない、USBドングルが抜けた、URLの書式が誤っている、URLの接続先につながらない、といった場合。pyserialの`SerialException`やOSの`FileNotFoundError`はこの例外に包まれるので、Momongaを使う側がpyserialをimportする必要はない。`__cause__`に元の例外が入っている。
@@ -410,7 +398,7 @@ Wi-SUNモジュールが送信コマンドそのものを`FAIL`で拒否した�
 
 この上限はリクエスト全体に対して1回分で、`momonga.xmit_retries`の回数だけ繰り返されることはない。0以上の数値を指定すること。Wi-SUNモジュールがパケットを受け付けるまでの時間も含むので、`0`を指定すると何も送信できず、すべてのリクエストが失敗する。`None`は指定できない。できるだけ長く待つ場合は`3600`を指定すること。送信ブロッキングの解除を待つ時間は、これより大きな値を指定しても1時間が上限で、そのときは`MomongaNeedToReopen`になる。
 
-`momonga.open()`が内部で発行するリクエスト（積算電力量の単位と係数の取得）にも同じ上限が適用される。PANのスキャンとPANAセッションの確立は対象外なので、影響を受けるのはこれらのリクエストだけである。スマートメーターが係数を返さないときは、Getプロパティマップの取得も加わる。
+`momonga.open()`が内部で発行するリクエスト（積算電力量の単位と係数の取得）にも同じ上限が適用される。PANのスキャンとPANAセッションの確立は対象外なので、影響を受けるのはこれらのリクエストだけである。
 
 ## momonga.internal_xmit_interval
 Momongaが続けて送信するときに空ける秒数。0以上。既定値は5。
@@ -466,7 +454,7 @@ PANAセッションを一度終了し、張り直す。`MomongaNeedToReopen`を�
 
 - `momonga.is_open`: セッションが開いているか（`bool`）。`momonga.open()`が積算電力量の単位と係数を取得し終えたときに`True`になる。電波の途絶などでセッションが失われても、`close()`か再接続が行われるまでは`True`のままになる。リクエストが`MomongaNeedToReopen`で失敗しても`False`にはならないので、通信できるかどうかの判定には使えない
 - `momonga.energy_unit`: 積算電力量の単位（1 kWhに対する乗率、`int | float`）。`momonga.open()`が取得する
-- `momonga.energy_coefficient`: 積算電力量の係数（`int`）。`momonga.open()`が取得する。スマートメーターが係数（EPC: 0xD3）をサポートしていないときは1。サポートしているのに取得できなかったときは、`momonga.open()`が`MomongaNeedToReopen`を送出する
+- `momonga.energy_coefficient`: 積算電力量の係数（`int`）。`momonga.open()`が取得する。スマートメーターが係数（EPC: 0xD3）をサポートしていないときは1
 
 ## momonga.lqi / momonga.rssi
 最後にスマートメーターから届いたパケットの受信品質。通知や、読み捨てた応答も含む。読み取り専用。

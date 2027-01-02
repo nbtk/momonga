@@ -185,11 +185,8 @@ class TestTheWrapperDoesNotRewriteWhatItIsGiven(TimeBoxedAsyncTestCase):
         # asyncio.TimeoutError is the builtin TimeoutError from 3.11 on, so a
         # library error inheriting it would be indistinguishable from the
         # caller's own deadline running out
-        from momonga.momonga_exception import (MomongaXmitTimeout,
-                                               MomongaSkCommandBusy)
-        for exc in (MomongaXmitTimeout, MomongaSkCommandBusy):
-            with self.subTest(exc=exc.__name__):
-                self.assertNotIsInstance(exc('x'), asyncio.TimeoutError)
+        from momonga.momonga_exception import MomongaXmitTimeout
+        self.assertNotIsInstance(MomongaXmitTimeout('x'), asyncio.TimeoutError)
 
 
 if __name__ == '__main__':

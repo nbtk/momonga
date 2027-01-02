@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-from momonga.momonga_exception import (MomongaNeedToReopen, MomongaSkCommandBusy,
+from momonga.momonga_exception import (MomongaNeedToReopen,
                                        MomongaSkCommandCancelled)
 from momonga.momonga_session_manager import (MomongaSessionManager,
                                              _STOP_RECEIVER)
@@ -96,7 +96,7 @@ class TestALockedOutCommandGivesUp(TimeBoxedTestCase):
         skw._cmd_lock.acquire()  # another thread is mid-command
         try:
             started = time.monotonic()
-            with self.assertRaises(MomongaSkCommandBusy):
+            with self.assertRaises(MomongaNeedToReopen):
                 skw.skterm(deadline=time.monotonic() + 0.2)
             self.assertLess(time.monotonic() - started, 5)  # not the command limit
         finally:
@@ -106,10 +106,9 @@ class TestALockedOutCommandGivesUp(TimeBoxedTestCase):
         skw = _make_skw()
         skw._cmd_lock.acquire()
         try:
-            with self.assertRaises(MomongaSkCommandBusy) as caught:
+            with self.assertRaises(MomongaNeedToReopen) as caught:
                 skw.skterm(deadline=time.monotonic() + 0.1)
             self.assertNotIsInstance(caught.exception, MomongaSkCommandCancelled)
-            self.assertIsInstance(caught.exception, MomongaNeedToReopen)  # handlers still work
         finally:
             skw._cmd_lock.release()
 

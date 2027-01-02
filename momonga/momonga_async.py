@@ -1,11 +1,10 @@
 import asyncio
 import collections
-import contextlib
 import datetime
 import logging
 import time
 
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from collections.abc import AsyncGenerator, Callable, Iterable
 from types import TracebackType
 from typing import Any, Self, TypeVar
@@ -244,30 +243,8 @@ class AsyncMomonga:
         # here and not in the worker, which may be a while in coming
         ended = self._sync._begin_closing()     # pyright: ignore[reportPrivateUsage]
         finish = self._sync._finish_closing     # pyright: ignore[reportPrivateUsage]
-        loop, done = asyncio.get_running_loop(), asyncio.Event()
-
-        def wake_up(_: Future[None]) -> None:
-            with contextlib.suppress(RuntimeError):  # the loop did not wait for it
-                loop.call_soon_threadsafe(done.set)
-
-        try:
-            closing = self._close_executor.submit(finish, ended)
-        except RuntimeError as e:
-            raise MomongaRuntimeError('Momonga is not open.') from e
-        closing.add_done_callback(wake_up)
-        try:
-            await done.wait()
-        except asyncio.CancelledError:
-            # it goes on without us, and maybe without the loop
-            closing.add_done_callback(self._report_late_failure)
-            raise
-        closing.result()
-
-    @staticmethod
-    def _report_late_failure(closing: Future[None]) -> None:
-        if not closing.cancelled() and (e := closing.exception()) is not None:
-            logger.warning('Failed to close the session after the wait for it was'
-                           ' cancelled. %s: %s', type(e).__name__, e)
+        # shielded, as it is to be closed even if nobody waits for that any more
+        await asyncio.shield(self._run(finish, ended, executor=self._close_executor))
 
     async def reopen(self) -> None:
         await self._run(self._sync.reopen, executor=self._life_executor)

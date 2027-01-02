@@ -9,7 +9,6 @@ Run:
   python -m unittest tests/test_session_ownership_unit.py -v
 """
 import asyncio
-import gc
 import itertools
 import threading
 import time
@@ -1069,69 +1068,19 @@ class TestTheAsyncWrapper(_WithAModule, TimeBoxedAsyncTestCase):
         await amo.close()
 
     async def test_a_cancelled_close_says_so_and_still_closes(self):
-        self.enterContext(self.assertNoLogs('asyncio'))
-        # a machine that is slow for a moment is not what this is about
-        asyncio.get_running_loop().slow_callback_duration = 60
-        complaints = []
-        asyncio.get_running_loop().set_exception_handler(lambda _loop, c: complaints.append(c))
-        for error in (None, OSError('unplugged')):
-            with self.subTest(error=error):
-                amo = AsyncMomonga('', '', '/dev/ttyUSB0', max_workers=1)
-                going, go_on, done = threading.Event(), threading.Event(), threading.Event()
-
-                def close(_close, going=going, go_on=go_on, done=done, error=error):
-                    going.set()
-                    go_on.wait(5)
-                    done.set()
-                    if error:
-                        raise error
-
-                amo._sync._finish_closing = close
-                task = asyncio.create_task(amo.close())
-                while not going.is_set():
-                    await asyncio.sleep(0.01)
-                task.cancel()
-                with self.assertRaises(asyncio.CancelledError):
-                    await task
-                self.assertFalse(done.is_set())
-                with (self.assertLogs if error else self.assertNoLogs)('momonga.momonga_async') as logs:
-                    go_on.set()
-                    while not done.is_set():
-                        await asyncio.sleep(0.01)
-                    await asyncio.sleep(0.05)
-                if error:
-                    self.assertIn('unplugged', logs.output[0])
-                for pool in (amo._executor, amo._notif_executor, amo._life_executor, amo._close_executor):
-                    pool.shutdown(wait=False)
-                del task
-                gc.collect()
-        self.assertEqual(complaints, [])
-
-    async def test_a_failure_after_the_loop_has_ended_is_logged_too(self):
-        amo = AsyncMomonga('', '', '/dev/ttyUSB0', max_workers=1)
-        going, go_on = threading.Event(), threading.Event()
+        amo = self._momonga(self._module(), AsyncMomonga)
+        going, go_on, done = threading.Event(), threading.Event(), threading.Event()
         self.addCleanup(go_on.set)
-
-        def close(_close):
-            going.set()
-            go_on.wait(5)
-            raise OSError('unplugged')
-
-        async def interrupted():
-            task = asyncio.create_task(amo.close())
-            while not going.is_set():
-                await asyncio.sleep(0.01)
-            task.cancel()
-            await asyncio.wait([task])
-
-        amo._sync._finish_closing = close
-        th, _ = _in_thread(lambda: asyncio.run(interrupted()))
-        while th.is_alive():
+        amo._sync._finish_closing = lambda _ended: (going.set(), go_on.wait(5), done.set())
+        task = asyncio.create_task(amo.close())
+        while not going.is_set():
             await asyncio.sleep(0.01)
-        with self.assertNoLogs('concurrent.futures'), self.assertLogs('momonga.momonga_async') as logs:
-            go_on.set()
-            amo._close_executor.shutdown()
-        self.assertIn('unplugged', logs.output[0])
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertFalse(done.is_set())
+        go_on.set()
+        self.assertTrue(await asyncio.to_thread(done.wait, 5))
 
     async def _abandon_two_reopens(self, module, amo):
         module.hook = lambda name: '' if name == 'SKSCAN' else None

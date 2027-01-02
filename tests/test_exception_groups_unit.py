@@ -24,7 +24,6 @@ from momonga.momonga_exception import (MomongaConnectionFailure, MomongaError,
                                        MomongaResponseNotExpected,
                                        MomongaResponseNotPossible,
                                        MomongaRuntimeError,
-                                       MomongaSkCommandBusy,
                                        MomongaSkCommandCancelled,
                                        MomongaSkJoinFailure,
                                        MomongaSkResponseNotExpected,
@@ -37,7 +36,7 @@ from tests._timebox import TimeBoxedTestCase
 CONNECTING = (MomongaSkScanFailure, MomongaSkJoinFailure, MomongaTimeoutError,
               MomongaIOError, MomongaSkResponseNotExpected, MomongaKeyError)
 # a session that has gone: build a new one
-LOST = (MomongaXmitTimeout, MomongaSkCommandBusy, MomongaSkCommandCancelled)
+LOST = (MomongaXmitTimeout, MomongaSkCommandCancelled)
 # neither: retrying the link does not address these
 NOT_A_LINK_PROBLEM = (MomongaResponseNotPossible, MomongaResponseNotExpected,
                       MomongaRuntimeError, MomongaValueError)

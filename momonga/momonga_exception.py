@@ -99,8 +99,8 @@ class MomongaTimeoutError(MomongaConnectionFailure, TimeoutError):
     Also a TimeoutError, which since Python 3.11 is what asyncio.TimeoutError
     is: wrapping an await in asyncio.wait_for() and catching that will not
     tell this apart from your own deadline. Catch this one first if the
-    difference matters. MomongaXmitTimeout and MomongaSkCommandBusy do not
-    inherit TimeoutError, so they do not have the problem.
+    difference matters. MomongaXmitTimeout does not inherit TimeoutError, so it
+    does not have the problem.
     """
 
 
@@ -143,8 +143,8 @@ class MomongaNeedToReopen(MomongaError):
     """Base of the failures that need the session built again.
 
     Also raised on its own when no answer arrives, or the thread publishing
-    packets has stopped. Raised as MomongaXmitTimeout, MomongaSkCommandBusy,
-    MomongaSkCommandCancelled or MomongaSkCommandDeadlineExceeded otherwise.
+    packets has stopped. Raised as MomongaXmitTimeout or
+    MomongaSkCommandCancelled otherwise.
     The causes differ but the answer does not: build a new session, or set
     reopen_delays and let the library do it.
 
@@ -157,27 +157,8 @@ class MomongaSkCommandCancelled(MomongaNeedToReopen):
     """close() cut short an SK command that was running."""
 
 
-class MomongaSkCommandDeadlineExceeded(MomongaNeedToReopen):
-    """The time allowed for an SK command was gone before it started.
-
-    close()'s SKTERM, a rejoin's SKJOIN and a packet's SKSENDTO each carry a
-    deadline; past it, the command is not sent at all.
-
-    Easy to confuse with MomongaSkCommandBusy and not the same thing: that one
-    means another command held the lock, this one means the time ran out
-    whatever the lock was doing.
-
-    It does not inherit TimeoutError, so asyncio.wait_for() will not confuse it
-    with a deadline of your own.
-    """
-
-
 class MomongaXmitTimeout(MomongaNeedToReopen):
     """No transmission right came free within xmit_timeout seconds."""
-
-
-class MomongaSkCommandBusy(MomongaNeedToReopen):
-    """Another SK command was running and this one could not start in time."""
 
 
 class MomongaResponseNotExpected(MomongaError):
