@@ -146,9 +146,8 @@ class TestComparingAgainstAMeterNotFoundYet(TimeBoxedTestCase):
         sm = self._session()
         seen = []
         sm.on_meter_frame = seen.append
-        frame = SkParsedRxUdp(src_addr='FE80::9', dst_addr='', src_port=0x0E1A,
-                              dst_port=0x0E1A, src_mac=b'\x00' * 8, lqi=0x6C,
-                              rssi=-80.0, sec=1, side=0, data=b'')
+        frame = SkParsedRxUdp(src_addr='FE80::9', lqi=0x6C,
+                              rssi=-80.0, data=b'')
 
         self.assertIsNone(sm.smart_meter_addr)
         self.assertNotEqual(frame.src_addr, sm.smart_meter_addr)

@@ -765,7 +765,8 @@ class Momonga:
             return self._request(esv, req_properties)
         except (MomongaNeedToReopen, OSError) as initial_err:
             last_error: MomongaNeedToReopen = self._as_reopen_error(initial_err)
-            logger.warning('Session needs reopen, attempting recovery.')
+            logger.warning('Session needs reopen, attempting recovery. %s: %s',
+                           type(initial_err).__name__, initial_err)
 
         with self._rebuilding():
             return self._recover(esv, req_properties, reopen_delays,

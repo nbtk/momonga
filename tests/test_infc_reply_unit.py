@@ -15,7 +15,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from momonga.momonga import Momonga
-from momonga.momonga_echonet_enum import ECHONET_LITE_PORT
 from momonga.momonga_exception import MomongaNeedToReopen
 from momonga.momonga_response import SkParsedRxUdp
 from tests._timebox import TimeBoxedTestCase
@@ -29,8 +28,7 @@ METER = b'\x02\x88\x01'
 
 def _infc(deoj=CONTROLLER, properties=POWER, ehd=b'\x10\x81', seoj=METER):
     data = ehd + b'\x12\x34' + seoj + deoj + b'\x74' + properties
-    return SkParsedRxUdp(src_addr='FE80::1', dst_addr='', src_port=ECHONET_LITE_PORT,
-                         dst_port=ECHONET_LITE_PORT, src_mac=b'', side=0, sec=1, data=data)
+    return SkParsedRxUdp(src_addr='FE80::1', data=data)
 
 
 class _AReceivingMomonga(TimeBoxedTestCase):

@@ -21,8 +21,7 @@ HEADER = b'\x10\x81\x00\x01\x02\x88\x01\x05\xff\x01'  # EHD TID SEOJ DEOJ
 
 def _notification(*, opc: int, properties: bytes) -> SkParsedRxUdp:
     data = HEADER + b'\x73' + opc.to_bytes(1, 'big') + properties
-    return SkParsedRxUdp(src_addr='FE80::1', dst_addr='FE80::2', src_port=3610, dst_port=3610,
-                         src_mac=b'\x00' * 8, side=0, sec=1, data=data)
+    return SkParsedRxUdp(src_addr='FE80::1', data=data)
 
 
 def _response(*, tid: int, opc: int, properties: bytes) -> bytes:
@@ -70,8 +69,7 @@ class TestTruncatedNotification(TimeBoxedTestCase):
         mo = _make_mo()
         data = HEADER + b'\x74\x01\xe7'  # INFC, OPC 1, PDC missing
         mo.session_manager.notif_q.put(
-            SkParsedRxUdp(src_addr='FE80::1', dst_addr='FE80::2', src_port=3610, dst_port=3610,
-                          src_mac=b'\x00' * 8, side=0, sec=1, data=data))
+            SkParsedRxUdp(src_addr='FE80::1', data=data))
 
         self.assertIsNone(mo.get_notification(timeout=1))
         mo.session_manager.xmitter.assert_not_called()

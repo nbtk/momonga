@@ -22,8 +22,7 @@ OTHER_OBJECT = b'\x10\x81\x00\x01\x0e\xf0\x01\x05\xff\x01\x73\x01\xe7\x04\x00\x0
 
 
 def _frame(data=INF_FRAME, lqi=0x50, rssi=-82.27, side=0):
-    return SkParsedRxUdp(src_addr='FE80::1', dst_addr='FE80::2', src_port=3610,
-                         dst_port=3610, src_mac=b'', side=side, sec=2,
+    return SkParsedRxUdp(src_addr='FE80::1',
                          data=data, lqi=lqi, rssi=rssi)
 
 

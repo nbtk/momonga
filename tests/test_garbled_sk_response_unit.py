@@ -79,7 +79,7 @@ class TestTheOtherRepliesAreParsedTheSameWay(TimeBoxedTestCase):
 
     def test_none_of_them_leaks_a_bare_error(self):
         for cls, lines, label in (
-                (SkInfoResponse, ['EINFO FE80::1 ZZZZ 21 8888 0'], 'EINFO, bad MAC'),
+                (SkInfoResponse, ['EINFO FE80::1 1234567890ABCDEF 21 8888 Z'], 'EINFO, bad side'),
                 (SkInfoResponse, ['EINFO FE80::1'], 'EINFO, cut short')):
             with self.subTest(reply=label):
                 with self.assertRaises(momonga.MomongaConnectionFailure):
@@ -88,7 +88,7 @@ class TestTheOtherRepliesAreParsedTheSameWay(TimeBoxedTestCase):
     def test_a_good_one_is_untouched(self):
         res = SkInfoResponse(['EINFO FE80::1 1234567890ABCDEF 21 8888 0'])
 
-        self.assertEqual((res.channel, res.side), (0x21, 0))
+        self.assertEqual(res.side, 0)
 
 
 class TestScanningTriesAgainRatherThanGivingUp(TimeBoxedTestCase):

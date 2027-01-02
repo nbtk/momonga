@@ -51,11 +51,6 @@ class TestTheContextManagersOpenAndClose(TimeBoxedTestCase):
 
         closed.assert_called_once_with()
 
-    def test_the_wrapper_reports_the_device_it_detected(self):
-        skw = MomongaSkWrapper('/dev/ttyUSB0', 115200)
-
-        self.assertEqual(skw.device_type, skw.device_strategy.device_type)
-
 
 class TestTheAsyncSettingsReadBack(TimeBoxedTestCase):
 

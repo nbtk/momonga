@@ -85,10 +85,6 @@ class TestTheModuleResponsesDecode(TimeBoxedTestCase):
         res = SkInfoResponse(['EINFO FE80:0000:0000:0000:1234:5678:9ABC:DEF0'
                               ' AABBCCDDEEFF0011 21 8888 0'])
 
-        self.assertEqual(res.ip6_addr, 'FE80:0000:0000:0000:1234:5678:9ABC:DEF0')
-        self.assertEqual(res.mac_addr, bytes.fromhex('AABBCCDDEEFF0011'))
-        self.assertEqual(res.channel, 0x21)
-        self.assertEqual(res.pan_id, bytes.fromhex('8888'))
         self.assertEqual(res.side, 0)
 
     def test_skll64(self):

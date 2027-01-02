@@ -262,8 +262,7 @@ class TestGetNotification(TimeBoxedTestCase):
 
     @staticmethod
     def _make_frame(data: bytes) -> SkParsedRxUdp:
-        return SkParsedRxUdp(src_addr='', dst_addr='', src_port=0, dst_port=0,
-                              src_mac=b'', side=0, sec=0, data=data)
+        return SkParsedRxUdp(src_addr='', data=data)
 
     def test_inf_notification_parsed(self):
         mo = self._make_momonga()

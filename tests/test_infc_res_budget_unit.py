@@ -24,8 +24,7 @@ def _infc_frame() -> SkParsedRxUdp:
             + b'\x74'                                     # ESV = INFC
             + b'\x01'                                     # OPC = 1
             + b'\xe7\x04\x00\x00\x03\xe8')                # instantaneous_power = 1000
-    return SkParsedRxUdp(src_addr='', dst_addr='', src_port=0, dst_port=0,
-                         src_mac=b'', side=0, sec=0, data=data)
+    return SkParsedRxUdp(src_addr='', data=data)
 
 
 def _make_sm() -> MomongaSessionManager:

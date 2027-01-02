@@ -17,7 +17,7 @@ from unittest.mock import MagicMock
 
 from momonga.momonga import Momonga
 from momonga.momonga_echonet_enum import (CONTROLLER_EOJ, ECHONET_LITE_EHD,
-                                          ECHONET_LITE_PORT, SMART_METER_EOJ)
+                                          SMART_METER_EOJ)
 from momonga.momonga_exception import MomongaNeedToReopen
 from momonga.momonga_response import SkParsedEvent, SkParsedRxUdp
 from tests._timebox import TimeBoxedTestCase
@@ -29,14 +29,13 @@ SENT, NOT_SENT, SOLICITING = 0x00, 0x01, 0x02
 
 
 def _event(num, param=None):
-    return SkParsedEvent(num=num, src_addr='FE80::1', side=0, param=param)
+    return SkParsedEvent(num=num, param=param)
 
 
 def _reply(tid: bytes) -> SkParsedRxUdp:
     data = (ECHONET_LITE_EHD + tid + SMART_METER_EOJ + CONTROLLER_EOJ
             + b'\x72\x01\xe7\x04' + POWER.to_bytes(4, 'big', signed=True))
-    return SkParsedRxUdp(src_addr='FE80::1', dst_addr='', src_port=ECHONET_LITE_PORT,
-                         dst_port=ECHONET_LITE_PORT, src_mac=b'', side=0, sec=2, data=data)
+    return SkParsedRxUdp(src_addr='FE80::1', data=data)
 
 
 class _AModuleThatReportsItsSends(TimeBoxedTestCase):
