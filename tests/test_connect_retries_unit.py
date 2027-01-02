@@ -87,7 +87,7 @@ class TestTheCountSurvivesAReopen(TimeBoxedTestCase):
 
         with patch('momonga.momonga.MomongaSessionManager', Recording), \
              patch.object(Momonga, '_init_energy_unit', lambda _self: None), \
-             patch('momonga.momonga.time.sleep', lambda _s: None):
+             patch.object(Momonga, '_pause', lambda _self, _s: None):
             mo = momonga.Momonga('rbid', 'pwd', '/dev/ttyUSB0', **kwargs)
             mo.open()
             mo.reopen()
@@ -231,7 +231,7 @@ class TestTheAsyncWrapperTakesThemToo(TimeBoxedTestCase):
         from momonga.momonga_async import AsyncMomonga
         amo = AsyncMomonga('rbid', 'pwd', '/dev/ttyUSB0', scan_retries=5, join_retries=11)
         self.addCleanup(lambda: [ex.shutdown(wait=False) for ex in
-                                 (amo._executor, amo._notif_executor, amo._life_executor)])
+                                 (amo._executor, amo._notif_executor, amo._life_executor, amo._close_executor)])
 
         self.assertEqual(amo._sync._scan_retries, 5)
         self.assertEqual(amo._sync._join_retries, 11)

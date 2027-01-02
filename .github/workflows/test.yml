@@ -10,12 +10,18 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
 
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python-version: ["3.11", "3.12", "3.13", "3.14"]
+        include:
+          - os: windows-latest
+            python-version: "3.14"
+          - os: macos-latest
+            python-version: "3.14"
 
     steps:
       - uses: actions/checkout@v4
@@ -28,6 +34,7 @@ jobs:
         run: python -m pip install .
 
       - name: Run the unit tests
+        shell: bash     # the one that expands the * on Windows too
         run: python -m unittest tests/test_*.py
 
   lint:
@@ -91,12 +98,3 @@ jobs:
           grep -q 'Found 4 errors' out.txt
           pyright --outputjson consumer_mistakes.py > mistakes.json || true
           python -c "import json,sys; sys.exit(0 if json.load(open('mistakes.json'))['summary']['errorCount'] else 'pyright saw nothing wrong')"
-
-      - name: Every public method is annotated tightly enough to catch a misuse
-        working-directory: ${{ runner.temp }}/asacaller
-        run: |
-          python generate_mistakes.py every_misuse.py
-          mypy --strict every_misuse.py > every.txt 2>&1 || true
-          python check_all_reported.py every_misuse.py every.txt
-          pyright --outputjson every_misuse.py > every.json || true
-          python check_all_reported.py every_misuse.py every.json

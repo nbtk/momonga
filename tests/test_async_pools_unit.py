@@ -46,7 +46,7 @@ class _JammedGeneralPool(TimeBoxedAsyncTestCase):
             f.cancel()
         await asyncio.gather(*self.jam, return_exceptions=True)
         for ex in (self.amo._executor, self.amo._notif_executor,
-                   self.amo._life_executor):
+                   self.amo._life_executor, self.amo._close_executor):
             ex.shutdown(wait=False)
 
 
@@ -55,7 +55,7 @@ class TestClosingIsNotQueuedBehindRequests(_JammedGeneralPool):
     async def test_close_still_runs(self):
         await asyncio.wait_for(self.amo.close(), 5)
 
-        self.amo._sync.close.assert_called_once()
+        self.amo._sync._finish_closing.assert_called_once()
 
     async def test_reopen_still_runs(self):
         await asyncio.wait_for(self.amo.reopen(), 5)
@@ -70,13 +70,13 @@ class TestClosingIsNotQueuedBehindRequests(_JammedGeneralPool):
     async def test_leaving_the_context_manager_still_runs(self):
         await asyncio.wait_for(self.amo.__aexit__(None, None, None), 5)
 
-        self.amo._sync.close.assert_called_once()
+        self.amo._sync._finish_closing.assert_called_once()
 
 
 class TestReadingNotificationsIsNotQueuedBehindRequests(_JammedGeneralPool):
 
     async def test_a_notification_read_still_runs(self):
-        self.amo._sync._read_notification.return_value = {'esv': 0x73}
+        self.amo._sync.get_notification.return_value = {'esv': 0x73}
 
         got = await asyncio.wait_for(self.amo.get_notification(timeout=2), 5)
 
@@ -92,17 +92,17 @@ class TestADeadReadDoesNotHoldTheNextOne(TimeBoxedAsyncTestCase):
         self.addCleanup(release.set)
         self.addCleanup(lambda: [ex.shutdown(wait=False) for ex in
                                  (amo._executor, amo._notif_executor,
-                                  amo._life_executor)])
+                                  amo._life_executor, amo._close_executor)])
 
         # the first read wedges; it is shielded, so it keeps its worker
-        amo._sync._read_notification.side_effect = lambda *a: release.wait(30)
+        amo._sync.get_notification.side_effect = lambda *a: release.wait(30)
         abandoned = asyncio.ensure_future(amo.get_notification(timeout=10))
         await asyncio.sleep(0.3)
         abandoned.cancel()
         await asyncio.gather(abandoned, return_exceptions=True)
 
-        amo._sync._read_notification.side_effect = None
-        amo._sync._read_notification.return_value = {'esv': 0x73}
+        amo._sync.get_notification.side_effect = None
+        amo._sync.get_notification.return_value = {'esv': 0x73}
         got = await asyncio.wait_for(amo.get_notification(timeout=2), 5)
 
         self.assertEqual(got, {'esv': 0x73})

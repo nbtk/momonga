@@ -4,7 +4,6 @@ Unit tests for waking a blocked get_notification() when its feeder goes away.
 Run:
   python -m unittest tests/test_notification_wakeup_unit.py -v
 """
-import queue
 import threading
 import time
 import unittest
@@ -104,12 +103,12 @@ class TestReopenWakesTheReader(TimeBoxedTestCase):
     def test_a_read_that_runs_out_of_time_mid_reopen_returns_none(self):
         mo = _make_mo(_make_sm())
         mo.is_open = False
-        mo._reopen_done.clear()  # a reopen is in flight and will not finish in time
+        mo._life.rebuilders = 1  # a reopen is in flight and will not finish in time
 
         try:
             self.assertIsNone(mo.get_notification(timeout=0.1))
         finally:
-            mo._reopen_done.set()
+            mo._life.rebuilders = 0
 
     def test_a_failed_reopen_is_reported_at_once(self):
         mo = _make_mo(_make_sm())
@@ -120,7 +119,7 @@ class TestReopenWakesTheReader(TimeBoxedTestCase):
                 mo.reopen()
 
         started = time.monotonic()
-        with self.assertRaises(MomongaRuntimeError):
+        with self.assertRaises(MomongaNeedToReopen):  # lost, not misused
             mo.get_notification(timeout=5)
         self.assertLess(time.monotonic() - started, 1)  # not waited out
 
@@ -158,7 +157,7 @@ class TestReceiverDeathIsReported(TimeBoxedTestCase):
         sm.receiver_exception = RuntimeError('receiver died')
 
         with self.assertRaises(MomongaNeedToReopen):
-            sm.xmitter(b'\x00')
+            sm.xmitter(b'\x00', timeout=300)
 
         sm.skw.sksendto.assert_not_called()
 

@@ -24,7 +24,6 @@ from momonga.momonga_exception import (MomongaConnectionFailure, MomongaError,
                                        MomongaResponseNotExpected,
                                        MomongaResponseNotPossible,
                                        MomongaRuntimeError,
-                                       MomongaSkCommandBusy,
                                        MomongaSkCommandCancelled,
                                        MomongaSkJoinFailure,
                                        MomongaSkResponseNotExpected,
@@ -37,7 +36,7 @@ from tests._timebox import TimeBoxedTestCase
 CONNECTING = (MomongaSkScanFailure, MomongaSkJoinFailure, MomongaTimeoutError,
               MomongaIOError, MomongaSkResponseNotExpected, MomongaKeyError)
 # a session that has gone: build a new one
-LOST = (MomongaXmitTimeout, MomongaSkCommandBusy, MomongaSkCommandCancelled)
+LOST = (MomongaXmitTimeout, MomongaSkCommandCancelled)
 # neither: retrying the link does not address these
 NOT_A_LINK_PROBLEM = (MomongaResponseNotPossible, MomongaResponseNotExpected,
                       MomongaRuntimeError, MomongaValueError)
@@ -85,7 +84,7 @@ class TestGroupingClassesAreOnlyForCatching(TimeBoxedTestCase):
     @staticmethod
     def _raised_directly(name):
         import pathlib as _p
-        return sum(src.read_text().count('raise %s(' % name)
+        return sum(src.read_text(encoding='utf-8').count('raise %s(' % name)
                    for src in _p.Path('momonga').glob('*.py'))
 
     def test_no_grouping_class_is_raised_on_its_own(self):
@@ -225,7 +224,7 @@ class TestEveryExceptionIsInTheManual(TimeBoxedTestCase):
         import pathlib
         import momonga
         from momonga import momonga_exception as module
-        manual = pathlib.Path('README.md').read_text()
+        manual = pathlib.Path('README.md').read_text(encoding='utf-8')
         for name, cls in vars(module).items():
             if not (isinstance(cls, type) and issubclass(cls, BaseException)
                     and cls.__module__ == module.__name__):

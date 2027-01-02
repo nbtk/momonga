@@ -181,7 +181,7 @@ while True:
             time.sleep(5)
 
             print('---- setting parameters with request_to_set() ----')
-            now = datetime.datetime.now()
+            now = datetime.datetime.now(datetime.timezone.utc)
             mo.request_to_set(
                 day_for_historical_data_1={'day': 0},
                 time_for_historical_data_2={'timestamp': now, 'num_of_data_points': 12},

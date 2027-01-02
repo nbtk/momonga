@@ -14,7 +14,9 @@ that only ever sends well-formed frames cannot see.
 Run:
   python -m unittest tests/test_frame_validation_unit.py -v
 """
+import dataclasses
 import queue
+import threading
 import unittest
 from unittest.mock import MagicMock
 
@@ -24,6 +26,7 @@ from momonga.momonga_echonet_enum import (CONTROLLER_EOJ, ECHONET_LITE_EHD,
 from momonga.momonga_exception import (MomongaNeedToReopen,
                                        MomongaResponseNotPossible)
 from momonga.momonga_response import SkParsedRxUdp
+from momonga.momonga_session_manager import MomongaSessionManager, _STOP_RECEIVER
 from tests._timebox import TimeBoxedTestCase
 
 METER_ADDR = 'FE80::1'
@@ -42,8 +45,8 @@ def _frame(tid: bytes,
             + b'\xe7\x04' + value.to_bytes(4, 'big', signed=True))
 
 
-def _rx(data: bytes, src_addr: str = METER_ADDR) -> SkParsedRxUdp:
-    return SkParsedRxUdp(src_addr=src_addr, dst_addr='', src_port=ECHONET_LITE_PORT,
+def _rx(data: bytes) -> SkParsedRxUdp:
+    return SkParsedRxUdp(src_addr=METER_ADDR, dst_addr='', src_port=ECHONET_LITE_PORT,
                          dst_port=ECHONET_LITE_PORT, src_mac=b'', side=0, sec=2,
                          data=data)
 
@@ -101,12 +104,24 @@ class TestAReplyHasToBeFromTheMeter(_Base):
         self.assertEqual(self.mo.get_instantaneous_power(), REAL)
 
     def test_a_reply_from_another_address_is_passed_over(self):
-        def xmitter(payload, timeout=None):
-            tid = payload[2:4]
-            self.sm.recv_q.put(_rx(_frame(tid, DECOY), src_addr='FE80::9'))
-            self.sm.recv_q.put(_rx(_frame(tid, REAL)))
+        sm = self.mo.session_manager = MomongaSessionManager('', '', '/dev/ttyUSB0')
+        sm.smart_meter_addr = METER_ADDR
+        sm.on_meter_frame = self.mo._route_meter_frame
 
-        self.sm.xmitter = xmitter
+        def arrives(tid, watt, src_addr):
+            data = _frame(tid, watt).hex().upper()
+            sm._pkt_sbsc_q.put('ERXUDP %s FE80::2 0E1A 0E1A 0011223344556677 E1 1 0 %04X %s'
+                               % (src_addr, len(data) // 2, data))
+
+        def xmitter(payload, timeout=None):
+            arrives(payload[2:4], DECOY, 'FE80::9')
+            arrives(payload[2:4], REAL, METER_ADDR)
+
+        sm.xmitter = xmitter
+        receiver = threading.Thread(target=sm._receiver, daemon=True)
+        receiver.start()
+        self.addCleanup(receiver.join, 5)
+        self.addCleanup(sm._pkt_sbsc_q.put, _STOP_RECEIVER)
 
         self.assertEqual(self.mo.get_instantaneous_power(), REAL)
 
@@ -135,11 +150,32 @@ class TestANotificationHasToBeFromTheMeter(_Base):
         self.assertFalse(self.sm.notif_q.empty())
 
 
+class TestAFrameIsTakenByWhatTheSpecificationFixes(_Base):
+
+    def _first_then_real(self, first):
+        def xmitter(payload, timeout=None):
+            self.sm.recv_q.put(first(payload[2:4]))
+            self.sm.recv_q.put(_rx(_frame(payload[2:4], REAL)))
+
+        self.sm.xmitter = xmitter
+        return self.mo.get_instantaneous_power()
+
+    def test_the_port_it_came_from_does_not_matter(self):
+        # ECHONET Lite 1.14 part 2, 1.2: only the destination port is fixed
+        frame = lambda tid: dataclasses.replace(_rx(_frame(tid, DECOY)), src_port=0xC350)  # noqa: E731
+        self.assertEqual(self._first_then_real(frame), DECOY)
+
+    def test_more_properties_than_it_counts_is_discarded(self):
+        # part 2, 3.2.6
+        frame = lambda tid: _rx(_frame(tid, DECOY) + b'\xe8\x04\x00\x01\x00\x01')  # noqa: E731
+        self.assertEqual(self._first_then_real(frame), REAL)
+
+
 class TestTheAcknowledgementCarriesNoData(_Base):
 
     def test_infc_res_answers_each_property_with_an_empty_one(self):
         infc = _frame(b'\x00\x05', REAL, esv=b'\x74')
-        self.mo._send_infc_res(infc)
+        self.mo._send_infc_res(infc, self.sm)
 
         payload, = self.sent
         self.assertEqual(payload[10:11], b'\x7a')     # INFC_Res

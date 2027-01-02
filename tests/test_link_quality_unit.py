@@ -30,6 +30,7 @@ def _frame(data=INF_FRAME, lqi=0x50, rssi=-82.27, side=0):
 def _make_mo():
     mo = Momonga('', '', '/dev/ttyUSB0')
     mo.session_manager = MagicMock()
+    mo.session_manager.notif_q.qsize.return_value = 0
     return mo
 
 
@@ -115,6 +116,7 @@ class TestItIsReadableFromAsync(TimeBoxedTestCase):
         mo = AsyncMomonga('', '', '/dev/ttyUSB0')
         try:
             mo._sync.session_manager = MagicMock()
+            mo._sync.session_manager.notif_q.qsize.return_value = 0
             self.assertIsNone(mo.lqi)
             mo._sync._route_meter_frame(_frame())
             self.assertEqual(mo.lqi, 0x50)

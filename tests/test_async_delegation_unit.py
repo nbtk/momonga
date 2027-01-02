@@ -15,6 +15,7 @@ Run:
 """
 import asyncio
 import inspect
+import threading
 import unittest
 from unittest.mock import MagicMock
 
@@ -63,10 +64,10 @@ class TestEachCallReachesItsOwnSyncMethod(TimeBoxedAsyncTestCase):
 
     async def asyncSetUp(self):
         self.amo = AsyncMomonga('', '', '/dev/ttyUSB0')
-        self.amo._sync = MagicMock(spec=Momonga)
+        self.amo._sync = MagicMock(spec=Momonga, _local=threading.local(), _life=None)
         self.addCleanup(lambda: [ex.shutdown(wait=False) for ex in
                                  (self.amo._executor, self.amo._notif_executor,
-                                  self.amo._life_executor)])
+                                  self.amo._life_executor, self.amo._close_executor)])
 
     @staticmethod
     def _arguments_for(name):
@@ -113,7 +114,7 @@ class TestTheSettingsAndStatePassThrough(TimeBoxedAsyncTestCase):
     async def test_every_sync_property_is_readable_on_the_wrapper(self):
         amo = AsyncMomonga('', '', '/dev/ttyUSB0')
         self.addCleanup(lambda: [ex.shutdown(wait=False) for ex in
-                                 (amo._executor, amo._notif_executor, amo._life_executor)])
+                                 (amo._executor, amo._notif_executor, amo._life_executor, amo._close_executor)])
         sync_props = {n for n, v in inspect.getmembers(Momonga, lambda o: isinstance(o, property))
                       if not n.startswith('_')}
         async_props = {n for n, v in inspect.getmembers(AsyncMomonga,

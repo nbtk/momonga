@@ -90,15 +90,17 @@ class MomongaValueError(MomongaError, ValueError):
 
 
 class MomongaTimeoutError(MomongaConnectionFailure, TimeoutError):
-    """The Wi-SUN module did not answer during open().
+    """The Wi-SUN module did not answer when open() asked for its output mode.
 
-    Check the device path and that the module is attached.
+    That is the first thing it is asked. Check the device path and that the
+    module is attached. A module that falls silent later than that raises
+    MomongaNeedToReopen.
 
     Also a TimeoutError, which since Python 3.11 is what asyncio.TimeoutError
     is: wrapping an await in asyncio.wait_for() and catching that will not
     tell this apart from your own deadline. Catch this one first if the
-    difference matters. MomongaXmitTimeout and MomongaSkCommandBusy do not
-    inherit TimeoutError, so they do not have the problem.
+    difference matters. MomongaXmitTimeout does not inherit TimeoutError, so it
+    does not have the problem.
     """
 
 
@@ -141,8 +143,8 @@ class MomongaNeedToReopen(MomongaError):
     """Base of the failures that need the session built again.
 
     Also raised on its own when no answer arrives, or the thread publishing
-    packets has stopped. Raised as MomongaXmitTimeout, MomongaSkCommandBusy,
-    MomongaSkCommandCancelled or MomongaSkCommandDeadlineExceeded otherwise.
+    packets has stopped. Raised as MomongaXmitTimeout or
+    MomongaSkCommandCancelled otherwise.
     The causes differ but the answer does not: build a new session, or set
     reopen_delays and let the library do it.
 
@@ -155,36 +157,20 @@ class MomongaSkCommandCancelled(MomongaNeedToReopen):
     """close() cut short an SK command that was running."""
 
 
-class MomongaSkCommandDeadlineExceeded(MomongaNeedToReopen):
-    """The time allowed for an SK command was gone before it started.
-
-    close()'s SKTERM, a rejoin's SKJOIN and a packet's SKSENDTO each carry a
-    deadline; past it, the command is not sent at all.
-
-    Easy to confuse with MomongaSkCommandBusy and not the same thing: that one
-    means another command held the lock, this one means the time ran out
-    whatever the lock was doing.
-
-    It does not inherit TimeoutError, so asyncio.wait_for() will not confuse it
-    with a deadline of your own.
-    """
-
-
 class MomongaXmitTimeout(MomongaNeedToReopen):
     """No transmission right came free within xmit_timeout seconds."""
-
-
-class MomongaSkCommandBusy(MomongaNeedToReopen):
-    """Another SK command was running and this one could not start in time."""
 
 
 class MomongaResponseNotExpected(MomongaError):
     """The meter's response could not be read.
 
-    A property shorter than its declared length, a property code that does not
-    match what was asked. The session is intact, so the next request usually
-    goes through - which is what separates it from MomongaSkResponseNotExpected,
-    where waiting is the right answer.
+    A value of the wrong length or out of range, an undefined energy unit, a
+    history of another day than the one asked for. A frame that is broken or that
+    answers something else is dropped and the wait goes on. open() raises it too,
+    when it cannot read the energy unit, and then there is no session. Otherwise
+    the session is intact, so the next request usually goes through - which is
+    what separates it from MomongaSkResponseNotExpected, where waiting is the
+    right answer.
 
     Notifications never raise it. An unreadable property is handed back as raw
     bytes with a warning in the log.
@@ -192,9 +178,11 @@ class MomongaResponseNotExpected(MomongaError):
 
 
 class MomongaResponseNotPossible(MomongaError):
-    """The meter does not support a property that was asked for.
+    """The meter said it could not do what was asked.
 
-    One unsupported code in a request is enough, however many were sent. What
-    the meter does support is in get_properties_to_get_values() and
+    Most often it does not support a property that was asked for. It says the
+    same of a value it will not take and while it has a fault. One unsupported
+    code in a request is enough, however many were sent. What the meter does
+    support is in get_properties_to_get_values() and
     get_properties_to_set_values().
     """

@@ -84,7 +84,7 @@ class _Rig:
         self.hold.set()
         for t in self.timers:
             t.cancel()
-        for e in (self.amo._executor, self.amo._notif_executor, self.amo._life_executor):
+        for e in (self.amo._executor, self.amo._notif_executor, self.amo._life_executor, self.amo._close_executor):
             e.shutdown(wait=False)
 
     def _block_first(self, owner, name, count):
@@ -114,7 +114,7 @@ class _Rig:
             tasks = [asyncio.ensure_future(amo.get_instantaneous_power())
                      for _ in range(n)]
         elif lane == 'read':
-            self._block_first(amo._sync, '_read_notification', 1)
+            self._block_first(amo._sync, 'get_notification', 1)
             tasks = [asyncio.ensure_future(amo.get_notification(timeout=30))]
         else:
             self._block_first(amo._sync, 'open', 1)
@@ -162,7 +162,7 @@ class TestALaneIsNotBlockedByAnother(TimeBoxedAsyncTestCase):
         for abandoned in LANES:
             with self.subTest(abandoned=abandoned):
                 rig = _Rig(self)
-                rig.amo._sync.close = lambda: None
+                rig.amo._sync._finish_closing = lambda _close: None
                 await rig.abandon(abandoned)
                 try:
                     await asyncio.wait_for(
@@ -185,11 +185,8 @@ class TestTheWrapperDoesNotRewriteWhatItIsGiven(TimeBoxedAsyncTestCase):
         # asyncio.TimeoutError is the builtin TimeoutError from 3.11 on, so a
         # library error inheriting it would be indistinguishable from the
         # caller's own deadline running out
-        from momonga.momonga_exception import (MomongaXmitTimeout,
-                                               MomongaSkCommandBusy)
-        for exc in (MomongaXmitTimeout, MomongaSkCommandBusy):
-            with self.subTest(exc=exc.__name__):
-                self.assertNotIsInstance(exc('x'), asyncio.TimeoutError)
+        from momonga.momonga_exception import MomongaXmitTimeout
+        self.assertNotIsInstance(MomongaXmitTimeout('x'), asyncio.TimeoutError)
 
 
 if __name__ == '__main__':

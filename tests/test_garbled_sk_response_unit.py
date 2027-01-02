@@ -24,9 +24,7 @@ from unittest.mock import patch
 import momonga
 
 from momonga.momonga_device import BP35C2Strategy
-from momonga.momonga_response import (SkInfoResponse,
-                                      SkScanResponse,
-                                      SkVerResponse)
+from momonga.momonga_response import SkInfoResponse, SkScanResponse
 from momonga.momonga_sk_wrapper import MomongaSkWrapper
 
 from tests._timebox import TimeBoxedTestCase
@@ -43,7 +41,7 @@ def _replacing(prefix, line):
 class TestAScanDescriptionThatCannotBeRead(TimeBoxedTestCase):
 
     def _scan(self, lines):
-        return SkScanResponse(lines, BP35C2Strategy().decode_scan_side)
+        return SkScanResponse(lines)
 
     def test_a_complete_one_still_reads(self):
         res = self._scan(EPANDESC)
@@ -52,29 +50,27 @@ class TestAScanDescriptionThatCannotBeRead(TimeBoxedTestCase):
 
     def test_every_way_it_can_arrive_damaged_is_a_connection_failure(self):
         for label, lines in (
-                ('the last line never came', EPANDESC[:-1]),
                 ('a line in the middle was lost', EPANDESC[:1] + EPANDESC[2:]),
                 ('a value is empty', _replacing('  Channel:', '  Channel:')),
-                ('a value is not hex', _replacing('  LQI:', '  LQI:ZZ')),
-                ('a value lost a digit', _replacing('  Pan ID:', '  Pan ID:888')),
-                ('a strategy field is empty', _replacing('  Side:', '  Side:'))):
+                ('a value is not hex', _replacing('  Channel:', '  Channel:ZZ')),
+                ('a value lost a digit', _replacing('  Pan ID:', '  Pan ID:888'))):
             with self.subTest(damage=label):
                 with self.assertRaises(momonga.MomongaConnectionFailure):
                     self._scan(lines)
 
     def test_a_missing_field_is_still_a_KeyError(self):
         with self.assertRaises(KeyError):
-            self._scan(EPANDESC[:-1])
+            self._scan(EPANDESC[:1] + EPANDESC[2:])
 
     def test_an_unreadable_value_does_not_pretend_to_be_one(self):
         with self.assertRaises(momonga.MomongaSkResponseNotExpected) as caught:
-            self._scan(_replacing('  LQI:', '  LQI:ZZ'))
+            self._scan(_replacing('  Channel:', '  Channel:ZZ'))
 
         self.assertNotIsInstance(caught.exception, KeyError)
 
     def test_what_broke_is_kept_as_the_cause(self):
         with self.assertRaises(momonga.MomongaSkResponseNotExpected) as caught:
-            self._scan(_replacing('  LQI:', '  LQI:ZZ'))
+            self._scan(_replacing('  Channel:', '  Channel:ZZ'))
 
         self.assertIsInstance(caught.exception.__cause__, ValueError)
 
@@ -84,8 +80,7 @@ class TestTheOtherRepliesAreParsedTheSameWay(TimeBoxedTestCase):
     def test_none_of_them_leaks_a_bare_error(self):
         for cls, lines, label in (
                 (SkInfoResponse, ['EINFO FE80::1 ZZZZ 21 8888 0'], 'EINFO, bad MAC'),
-                (SkInfoResponse, ['EINFO FE80::1'], 'EINFO, cut short'),
-                (SkVerResponse, ['EVER'], 'EVER, no version')):
+                (SkInfoResponse, ['EINFO FE80::1'], 'EINFO, cut short')):
             with self.subTest(reply=label):
                 with self.assertRaises(momonga.MomongaConnectionFailure):
                     cls(lines)
@@ -99,7 +94,7 @@ class TestTheOtherRepliesAreParsedTheSameWay(TimeBoxedTestCase):
 class TestScanningTriesAgainRatherThanGivingUp(TimeBoxedTestCase):
 
     NOT_FOUND = ['EVENT 22']
-    DAMAGED = EPANDESC[:-1]
+    DAMAGED = EPANDESC[:1] + EPANDESC[2:]
 
     def _scan(self, replies, retry=3):
         skw = MomongaSkWrapper.__new__(MomongaSkWrapper)

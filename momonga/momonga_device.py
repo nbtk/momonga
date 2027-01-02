@@ -1,4 +1,3 @@
-from collections.abc import Callable
 from enum import Enum
 from typing import Protocol
 
@@ -38,7 +37,6 @@ class DeviceStrategy(Protocol):
     def parse_erxudp(self, parts: list[str]) -> SkParsedRxUdp | None: ...
     def skscan_command(self, duration: int) -> list[str]: ...
     def sksendto_args(self, handle: int, ip6_addr: str, port: int, sec: int, side: int, length: int) -> list[str]: ...
-    def decode_scan_side(self, extract: Callable[[str], str]) -> int | None: ...
 
 
 def parse_sk_line(line: str, strategy: DeviceStrategy) -> SkParsedEvent | SkParsedRxUdp | None:
@@ -103,9 +101,6 @@ class BP35C2Strategy(DeviceStrategy):
     def sksendto_args(self, handle: int, ip6_addr: str, port: int, sec: int, side: int, length: int) -> list[str]:
         return ['SKSENDTO', str(handle), ip6_addr, '%04X' % port, str(sec), str(side), '%04X' % length]
 
-    def decode_scan_side(self, extract: Callable[[str], str]) -> int | None:
-        return int(extract('Side:').split(':')[-1], 16)
-
 
 class BP35A1Strategy(DeviceStrategy):
     device_type = DeviceType.BP35A1
@@ -136,6 +131,3 @@ class BP35A1Strategy(DeviceStrategy):
 
     def sksendto_args(self, handle: int, ip6_addr: str, port: int, sec: int, side: int, length: int) -> list[str]:
         return ['SKSENDTO', str(handle), ip6_addr, '%04X' % port, str(sec), '%04X' % length]
-
-    def decode_scan_side(self, extract: Callable[[str], str]) -> int | None:
-        return None

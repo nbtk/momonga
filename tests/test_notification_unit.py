@@ -61,7 +61,7 @@ class TestEchonetDataParser(TimeBoxedTestCase):
         self.assertEqual(EchonetDataParser.parse_unit_for_cumulative_energy(b'\x0A'), 10)
 
     def test_parse_unit_for_cumulative_energy_unknown_raises(self):
-        with self.assertRaises(momonga.MomongaRuntimeError):
+        with self.assertRaises(momonga.MomongaResponseNotExpected):
             EchonetDataParser.parse_unit_for_cumulative_energy(b'\xFF')
 
     def test_parse_current_time_setting(self):
@@ -274,21 +274,12 @@ class TestGetNotification(TimeBoxedTestCase):
         self.assertIn(EchonetPropertyCode.instantaneous_power, result['properties'])
         self.assertEqual(result['properties'][EchonetPropertyCode.instantaneous_power], 1000)
 
-    def test_infc_triggers_infc_res(self):
+    def test_reading_an_infc_leaves_the_answer_to_its_arrival(self):
         mo = self._make_momonga()
         data = _make_echonet_frame(0x74, 0xE7, b'\x00\x00\x03\xe8')  # INFC
         mo.session_manager.notif_q.get.return_value = self._make_frame(data)
-        mo.session_manager.xmitter.return_value = None
         result = mo.get_notification(timeout=1)
-        mo.session_manager.xmitter.assert_called_once()
-        self.assertEqual(result['esv'], EchonetServiceCode.infc)
-
-    def test_infc_res_xmit_failure_does_not_raise(self):
-        mo = self._make_momonga()
-        data = _make_echonet_frame(0x74, 0xE7, b'\x00\x00\x03\xe8')
-        mo.session_manager.notif_q.get.return_value = self._make_frame(data)
-        mo.session_manager.xmitter.side_effect = Exception('xmit failed')
-        result = mo.get_notification(timeout=1)  # must not raise
+        mo.session_manager.xmitter.assert_not_called()
         self.assertEqual(result['esv'], EchonetServiceCode.infc)
 
     def test_unknown_epc_stored_as_raw_bytes(self):
@@ -335,9 +326,9 @@ class TestAsyncMomonga(unittest.IsolatedAsyncioTestCase):
         self.mock_sync.open.assert_called_once()
 
     async def test_close_delegates_to_sync(self):
-        self.mock_sync.close.return_value = None
         await self.async_mo.close()
-        self.mock_sync.close.assert_called_once()
+        self.mock_sync._finish_closing.assert_called_once_with(
+            self.mock_sync._begin_closing.return_value)
 
     async def test_aenter_returns_self(self):
         self.mock_sync.open.return_value = None
@@ -345,9 +336,9 @@ class TestAsyncMomonga(unittest.IsolatedAsyncioTestCase):
         self.assertIs(result, self.async_mo)
 
     async def test_aexit_calls_close(self):
-        self.mock_sync.close.return_value = None
         await self.async_mo.__aexit__(None, None, None)
-        self.mock_sync.close.assert_called_once()
+        self.mock_sync._finish_closing.assert_called_once_with(
+            self.mock_sync._begin_closing.return_value)
 
     async def test_get_instantaneous_power(self):
         self.mock_sync.get_instantaneous_power.return_value = 500.0
@@ -361,15 +352,14 @@ class TestAsyncMomonga(unittest.IsolatedAsyncioTestCase):
         self.mock_sync.get_measured_cumulative_energy.assert_called_once_with(True)
 
     async def test_get_notification_none_on_timeout(self):
-        self.mock_sync._read_notification.return_value = None
+        self.mock_sync.get_notification.return_value = None
         result = await self.async_mo.get_notification(timeout=0)
         self.assertIsNone(result)
-        # timeout=0 leaves nothing for the reply either
-        self.mock_sync._read_notification.assert_called_once_with(0, 0.0)
+        self.mock_sync.get_notification.assert_called_once_with(0)
 
     async def test_get_notification_returns_dict(self):
         fake = {'esv': EchonetServiceCode.inf, 'properties': {}}
-        self.mock_sync._read_notification.return_value = fake
+        self.mock_sync.get_notification.return_value = fake
         result = await self.async_mo.get_notification(timeout=5)
         self.assertEqual(result, fake)
 
@@ -377,12 +367,12 @@ class TestAsyncMomonga(unittest.IsolatedAsyncioTestCase):
         fake = {'esv': EchonetServiceCode.inf, 'properties': {}}
         call_n = 0
 
-        def side_effect(timeout=None, reply_budget=None):
+        def side_effect(timeout=None):
             nonlocal call_n
             call_n += 1
             return None if call_n % 2 == 1 else fake
 
-        self.mock_sync._read_notification.side_effect = side_effect
+        self.mock_sync.get_notification.side_effect = side_effect
 
         collected = []
         async for notif in self.async_mo.notifications(timeout=1):

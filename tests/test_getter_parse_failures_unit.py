@@ -64,7 +64,10 @@ class _MeterSaying:
     """A Momonga whose meter answers every request with the given EDT."""
 
     def __new__(cls, edt):
-        mo = Momonga.__new__(Momonga)
+        mo = Momonga('', '', '/dev/ttyUSB0')
+        # the canned history is of whatever day it is; that it is checked
+        # against the day asked for is test_history_choice_unit's business
+        mo._check_history = lambda *_args: None
         mo.is_open = True
         mo.energy_unit = 1
         mo.energy_coefficient = 1
@@ -89,7 +92,7 @@ class TestThereAreTypedGettersToCheck(TimeBoxedTestCase):
     def test_none_of_them_calls_its_parser_directly(self):
         """A getter added the old way would be outside every handler the
         manual describes, and nothing else here would notice."""
-        source = pathlib.Path('momonga/momonga.py').read_text()
+        source = pathlib.Path('momonga/momonga.py').read_text(encoding='utf-8')
 
         self.assertNotIn('return EchonetDataParser.parse_', source)
 

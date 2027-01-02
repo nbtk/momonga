@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 
 from momonga.momonga import Momonga
 from momonga.momonga_async import AsyncMomonga
+from momonga.momonga_echonet_data import now_in_japan
 from momonga.momonga_exception import (MomongaError, MomongaSkCommandUnsupported,
                                        MomongaSkJoinFailure, MomongaSkScanFailure,
                                        MomongaTimeoutError)
@@ -50,26 +51,6 @@ class TestTheContextManagersOpenAndClose(TimeBoxedTestCase):
 
         closed.assert_called_once_with()
 
-    def test_the_session_manager_opens_and_closes(self):
-        sm = MomongaSessionManager('', '', '/dev/ttyUSB0')
-        with patch.object(MomongaSessionManager, 'open', return_value=sm) as opened, \
-             patch.object(MomongaSessionManager, 'close') as closed:
-            with sm as entered:
-                self.assertIs(entered, sm)
-
-        opened.assert_called_once_with()
-        closed.assert_called_once_with()
-
-    def test_the_wrapper_opens_and_closes(self):
-        skw = MomongaSkWrapper('/dev/ttyUSB0', 115200)
-        with patch.object(MomongaSkWrapper, 'open', return_value=skw) as opened, \
-             patch.object(MomongaSkWrapper, 'close') as closed:
-            with skw as entered:
-                self.assertIs(entered, skw)
-
-        opened.assert_called_once_with()
-        closed.assert_called_once_with()
-
     def test_the_wrapper_reports_the_device_it_detected(self):
         skw = MomongaSkWrapper('/dev/ttyUSB0', 115200)
 
@@ -81,7 +62,7 @@ class TestTheAsyncSettingsReadBack(TimeBoxedTestCase):
     def test_every_tunable_reads_what_was_written(self):
         amo = AsyncMomonga('', '', '/dev/ttyUSB0')
         self.addCleanup(lambda: [ex.shutdown(wait=False) for ex in
-                                 (amo._executor, amo._notif_executor, amo._life_executor)])
+                                 (amo._executor, amo._notif_executor, amo._life_executor, amo._close_executor)])
         for name, value in (('xmit_retries', 7), ('recv_timeout', 9),
                             ('xmit_timeout', 11), ('internal_xmit_interval', 13)):
             with self.subTest(setting=name):
@@ -144,13 +125,6 @@ class TestTheOneTimeAsciiSetup(TimeBoxedTestCase):
 
         with self.assertRaises(MomongaError):
             skw._exec_ropt()
-
-    def test_wopt_refuses_an_option_the_module_has_no_use_for(self):
-        skw = MomongaSkWrapper('/dev/ttyUSB0', 115200)
-        skw._ser = MagicMock()
-
-        with self.assertRaises(MomongaError):
-            skw._exec_wopt(99)
 
     def test_wopt_stops_when_the_module_stops_answering(self):
         skw = MomongaSkWrapper('/dev/ttyUSB0', 115200)
@@ -220,7 +194,7 @@ class TestTheHistoricalDefaultsAreNow(TimeBoxedTestCase):
 
                 self.assertEqual(len(asked), 1)
                 self.assertIsInstance(asked[0], datetime.datetime)
-                self.assertLess(abs((datetime.datetime.now() - asked[0]).total_seconds()), 5)
+                self.assertLess(abs((now_in_japan() - asked[0]).total_seconds()), 5)
 
 
 if __name__ == '__main__':

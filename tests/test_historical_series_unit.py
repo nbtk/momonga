@@ -13,7 +13,7 @@ Run:
 import datetime
 import unittest
 
-from momonga.momonga_echonet_data import EchonetDataParser
+from momonga.momonga_echonet_data import EchonetDataParser, now_in_japan
 from tests._timebox import TimeBoxedTestCase
 
 UNIT, COEFFICIENT = 0.1, 1
@@ -39,7 +39,7 @@ class TestSeriesOneWalksForwardThroughItsDay(TimeBoxedTestCase):
 
     def test_it_starts_at_midnight_of_the_day_asked_for(self):
         midnight = datetime.datetime.combine(
-            datetime.date.today() - datetime.timedelta(days=2),
+            now_in_japan().date() - datetime.timedelta(days=2),
             datetime.datetime.min.time())
         self.assertEqual(self.points[0]['timestamp'], midnight)
 

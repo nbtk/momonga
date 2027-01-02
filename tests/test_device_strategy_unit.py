@@ -286,24 +286,6 @@ class TestSksendtoArgs(TimeBoxedTestCase):
 
 
 # ---------------------------------------------------------------------------
-# decode_scan_side
-# ---------------------------------------------------------------------------
-
-class TestDecodeScanSide(TimeBoxedTestCase):
-
-    def test_bp35c2_parses_side_from_extract(self):
-        result = C2.decode_scan_side(lambda key: 'Side:0')
-        self.assertEqual(result, 0)
-
-    def test_bp35c2_side_1(self):
-        result = C2.decode_scan_side(lambda key: 'Side:1')
-        self.assertEqual(result, 1)
-
-    def test_bp35a1_always_returns_none(self):
-        self.assertIsNone(A1.decode_scan_side(lambda key: 'Side:0'))
-
-
-# ---------------------------------------------------------------------------
 # detect_device: which of the two the wrapper actually picks
 # ---------------------------------------------------------------------------
 

@@ -1,7 +1,7 @@
-import builtins
 import logging
 import threading
 import queue
+import re
 import serial
 import time
 
@@ -14,9 +14,7 @@ from .momonga_exception import (MomongaError,
                                 MomongaIOError,
                                 MomongaNeedToReopen,
                                 MomongaRuntimeError,
-                                MomongaSkCommandBusy,
                                 MomongaSkCommandCancelled,
-                                MomongaSkCommandDeadlineExceeded,
                                 MomongaSkCommandFailedToExecute,
                                 MomongaSkCommandInvalidArgument,
                                 MomongaSkCommandInvalidSyntax,
@@ -26,20 +24,29 @@ from .momonga_exception import (MomongaError,
                                 MomongaSkJoinFailure,
                                 MomongaSkResponseNotExpected,
                                 MomongaSkScanFailure,
-                                MomongaTimeoutError,
-                                MomongaValueError)
+                                MomongaTimeoutError)
 from .momonga_device import (BP35A1Strategy,
                              BP35C2Strategy,
                              DeviceStrategy,
                              DeviceType)
-from .momonga_response import (SkVerResponse,
-                               SkAppVerResponse,
-                               SkInfoResponse,
+from .momonga_response import (SkInfoResponse,
                                SkScanResponse,
                                SkLl64Response)
 from .momonga_echonet_enum import ECHONET_LITE_PORT
 
 logger = logging.getLogger(__name__)
+
+
+def _port_failures() -> tuple[type[Exception], ...]:
+    try:
+        import termios
+    except ImportError:  # not a POSIX system
+        return (OSError,)
+    # flush() is tcdrain(), which pyserial calls bare, and this is not an OSError
+    return (OSError, termios.error)
+
+
+_PORT_FAILURES = _port_failures()
 
 
 class _PublisherStopped:
@@ -82,9 +89,8 @@ _SCAN_WIDEST_DURATION = 8
 _SECRET_COMMANDS = ('SKSETPWD', 'SKSETRBID')
 
 
-
 def _port(what: str,
-          failures: tuple[type[Exception], ...] = (OSError,),
+          failures: tuple[type[Exception], ...] = _PORT_FAILURES,
           ) -> AbstractContextManager[None]:
     """Turn a failure of the serial device itself into a MomongaError.
 
@@ -92,7 +98,7 @@ def _port(what: str,
     PermissionError, for a port that has gone or was never there. None of
     those is something a caller of this library was told to expect, so they
     become MomongaIOError - which is an OSError too, so code already catching
-    that keeps working, and the recovery loop in _request_with_recovery still
+    that keeps working, and the recovery loop in Momonga._recover still
     sees it.
 
     failures widens what counts as the device failing. Opening adds
@@ -115,12 +121,16 @@ def _port(what: str,
     return _Wrap()
 
 
+_PAIR_ID = re.compile(r'(PairID:)\s*\w+')
+
+
 def _mask_secrets(text: str) -> str:
     for name in _SECRET_COMMANDS:
         index = text.find(name)
         if index >= 0:
             return text[:index + len(name)] + ' ****'
-    return text
+    # the end of the Route-B ID, which a scan prints
+    return _PAIR_ID.sub(r'\1****', text)
 
 
 class MomongaSkWrapper:
@@ -131,7 +141,6 @@ class MomongaSkWrapper:
         self.dev = dev
         self.baudrate = baudrate
 
-        # the following value will be set a pyserial object.
         self._ser: serial.SerialBase | None = None
         self._publisher_th_breaker = False
         self._publisher_th: threading.Thread | None = None
@@ -139,20 +148,16 @@ class MomongaSkWrapper:
         self.subscribers: dict[str, queue.Queue[Any]] = {'cmd_exec_q': queue.Queue()}
         self.device_strategy: DeviceStrategy = BP35C2Strategy()
         self._cmd_lock = threading.Lock()
+        # two threads that close the same descriptor may close somebody else's
+        self._port_lock = threading.Lock()
         self._cancelled = False
+        self._partial_line = b''
+        # asked while opening, when there is no command for a close() to cancel
+        self.should_stop: Callable[[], bool] | None = None
 
     @property
     def device_type(self) -> DeviceType:
         return self.device_strategy.device_type
-
-    def __enter__(self) -> Self:
-        return self.open()
-
-    def __exit__(self,
-                 type: builtins.type[BaseException] | None,
-                 value: BaseException | None,
-                 traceback: TracebackType | None) -> None:
-        self.close()
 
     @property
     def _port_or_raise(self) -> serial.SerialBase:
@@ -161,31 +166,36 @@ class MomongaSkWrapper:
         return self._ser
 
     def open(self) -> Self:
-        with _port('could not open %s' % self.dev, (OSError, ValueError)):
+        with _port('could not open %s' % self.dev, (*_PORT_FAILURES, ValueError)):
             self._ser = serial.serial_for_url(self.dev, self.baudrate, timeout=_SK_COMMAND_LIMIT)
 
         try:
-            try:
-                # to drop garbage data in the buffer.
-                self._clear_buf()
+            self._raise_if_unwanted()
 
-                # to check udp payloads returned from the wi-sun module are in ascii format.
-                if self._exec_ropt() != 1:
+            self._clear_buf()
+
+            # to check udp payloads returned from the wi-sun module are in ascii format.
+            try:
+                output_mode = self._exec_ropt()
+            except MomongaSkCommandUnsupported:
+                logger.info('The ROPT command is unsupported on this hardware. Assuming ASCII output mode.')
+            else:
+                if output_mode != 1:
                     logger.warning("Executing the 'WOPT 01\\r' command to make the Wi-SUN module return UDP payloads "
                                     "in ASCII format. Note: the WOPT command can only be executed a limited number of times. "
                                     "This configuration is saved in the Wi-SUN module, so this log message should "
                                     "no longer appear.")
-                    self._exec_wopt(1)  # to make the wi-sun module return udp payloads in ascii format.
-            except MomongaSkCommandUnsupported:
-                logger.info('The ROPT command is unsupported on this hardware. Assuming ASCII output mode.')
+                    self._exec_wopt(1)
 
             for q in list(self.subscribers.values()):
                 while not q.empty():
                     q.get()
 
-            self._publisher_th_breaker = False  # set True when you want to stop the publisher.
+            self._publisher_th_breaker = False
             self.publisher_exception = None
             self._cancelled = False
+            self._raise_if_unwanted()  # a close() may have said so just before that
+            self._partial_line = b''
             # from here on only the publisher reads the port. Set once, not per
             # read: rfc2217:// renegotiates the port on every assignment.
             with _port('could not set the read timeout'):
@@ -194,36 +204,46 @@ class MomongaSkWrapper:
             self._publisher_th.start()
 
             self.detect_device()
-        except Exception:
-            self.close()
+        except BaseException:  # an interrupt must not leave the port held either
+            try:
+                self.close()
+            except Exception as e:
+                logger.warning('Failed to close the port after it could not be set up. %s: %s',
+                               type(e).__name__, e)
             raise
         return self
 
     def close(self) -> None:
-        if self._publisher_th is not None:
-            self._publisher_th_breaker = True
-            self._publisher_th.join(timeout=_PUBLISHER_JOIN_LIMIT)
-            if self._publisher_th.is_alive():
-                logger.warning('The received packet publisher is still running. It is stuck'
-                               ' reading the serial port and will stop when that read returns.')
-            self._publisher_th = None
-        if self._ser is not None and not self._ser.closed:
-            with _port('could not close %s' % self.dev):
-                self._ser.close()
+        publisher_th, self._publisher_th = self._publisher_th, None
+        try:
+            if publisher_th is not None:
+                self._publisher_th_breaker = True
+                if publisher_th.ident is not None:  # or it is only about to be started
+                    publisher_th.join(timeout=_PUBLISHER_JOIN_LIMIT)
+                if publisher_th.is_alive():
+                    logger.warning('The received packet publisher is still running. It is stuck'
+                                   ' reading the serial port and will stop when that read returns.')
+        finally:  # an interrupt must not leave the port held
+            with self._port_lock:
+                if self._ser is not None and not self._ser.closed:
+                    with _port('could not close %s' % self.dev):
+                        self._ser.close()
+
+    def _raise_if_unwanted(self) -> None:
+        if self.should_stop is not None and self.should_stop():
+            raise MomongaSkCommandCancelled('The port was closed while it was being opened.')
 
     def _clear_buf(self) -> None:  # do not call this after open().
         with _port('could not clear the buffer'):
             self._port_or_raise.write(b'\r\n')
             self._port_or_raise.flush()
             timeout = self._port_or_raise.timeout
-            self._port_or_raise.timeout = 2  # will wait the specified seconds.
+            self._port_or_raise.timeout = 2
             deadline = time.monotonic() + _BUF_CLEAR_LIMIT
             while self._port_or_raise.read():
-                # this loop clears garbage data if it exists.
                 if time.monotonic() >= deadline:
                     logger.warning('Gave up clearing the buffer. The Wi-SUN module keeps sending data.')
                     break
-            # to undo the timeout.
             self._port_or_raise.timeout = timeout
 
     def _exec_ropt(self) -> int:  # do not call this after open().
@@ -248,17 +268,16 @@ class MomongaSkWrapper:
                     if line.startswith('FAIL'):
                         self._raise_fail_response('ROPT', line)
                 raise MomongaSkCommandUnknownError('Unexpected ROPT response: %s' % decoded)
-        return int(res[res.index(ok) + len(ok):-1].decode())
+        answer = res[res.index(ok) + len(ok):-1]
+        try:
+            return int(answer.decode())
+        except ValueError as e:
+            raise MomongaSkResponseNotExpected('Could not read the ROPT response: %r'
+                                               % answer) from e
 
     def _exec_wopt(self,
                    opt: int,
                    ) -> None:  # do not call this after open().
-        supported_opts = (0,  # binary mode
-                          1,  # hex ascii mode
-                          )
-        if opt not in supported_opts:
-            raise MomongaValueError('The WOPT command does not support the given option: %02d' % opt)
-
         with _port('could not send WOPT'):
             self._port_or_raise.write(('WOPT %02d\r' % opt).encode())
             self._port_or_raise.flush()
@@ -272,15 +291,30 @@ class MomongaSkWrapper:
             res += b
             if b'OK\r' in res:
                 break
-        return
+            elif b'FAIL' in res and res.endswith(b'\r'):
+                decoded = res.decode(errors='replace')
+                self._raise_fail_response('WOPT %02d' % opt, decoded[decoded.index('FAIL'):].strip())
 
     def _readline(self) -> str:
         with _port('could not read from %s' % self.dev):
             data_bytes = self._port_or_raise.readline()
+        data_bytes = self._join_partial_line(data_bytes)
         if data_bytes != b'':
             logger.debug('<<< %s', _mask_secrets(str(data_bytes)))
-        line = data_bytes.decode(errors='replace').split('\r\n')[0]
-        return line
+        return data_bytes.decode(errors='replace').split('\r\n')[0].strip('\r\n')
+
+    def _join_partial_line(self, data: bytes) -> bytes:
+        """Hold back a line whose end has not arrived yet.
+
+        readline() gives up after the read timeout and returns what it has, and a
+        bridge on the network can stall for longer than that in the middle of one.
+        """
+        line = self._partial_line + data
+        if line.endswith((b'\n', b'\r')):
+            self._partial_line = b''
+            return line
+        self._partial_line = line
+        return b''
 
     def received_packet_publisher(self) -> None:
         logger.debug('A received packet publisher has been started.')
@@ -293,7 +327,7 @@ class MomongaSkWrapper:
                 if line == '':
                     continue
                 for q in list(self.subscribers.values()):
-                    q.put(line)  # will dispatch the line to each subscriber
+                    q.put(line)
         except Exception as e:
             logger.error('An exception was raised from the publisher thread. %s: %s', type(e).__name__, e)
             if self._ser is my_ser:
@@ -332,25 +366,18 @@ class MomongaSkWrapper:
                      wait_until: str | list[str] = 'OK',
                      timeout: int | float | None = _SK_COMMAND_LIMIT,
                      payload: bytes | None = None,
-                     lock_timeout: int | float = -1,
                      deadline: float | None = None,
                      should_stop: Callable[[], bool] | None = None,
                      ) -> list[str]:
-        masked = _mask_secrets(' '.join(command))
-        if deadline is not None:
-            lock_timeout = deadline - time.monotonic()
-            if lock_timeout <= 0:
-                raise MomongaSkCommandDeadlineExceeded(
-                    'Ran out of time before running: %s' % masked)
+        out_of_time = 'Ran out of time before running: %s' % _mask_secrets(' '.join(command))
+        lock_timeout = -1 if deadline is None else max(0.0, deadline - time.monotonic())
         if not self._acquire_cmd_lock(lock_timeout, should_stop):
-            raise MomongaSkCommandBusy('Another SK command is still running: %s'
-                                       % masked)
+            raise MomongaNeedToReopen(out_of_time)
         try:
             if deadline is not None:
                 left = deadline - time.monotonic()
                 if left <= 0:
-                    raise MomongaSkCommandDeadlineExceeded(
-                        'Ran out of time before running: %s' % masked)
+                    raise MomongaNeedToReopen(out_of_time)
                 timeout = left if timeout is None else min(timeout, left)
             return self._exec_command_locked(command, wait_until, timeout,
                                              payload, should_stop)
@@ -506,14 +533,6 @@ class MomongaSkWrapper:
         else:
             raise MomongaSkCommandUnknownError('Unknown error code %s: %s' % (error_code, command))
 
-    def skver(self) -> SkVerResponse:
-        res = self.exec_command(['SKVER'])
-        return SkVerResponse(res)
-
-    def skappver(self) -> SkAppVerResponse:
-        res = self.exec_command(['SKAPPVER'])
-        return SkAppVerResponse(res)
-
     def skreset(self) -> None:
         self.exec_command(['SKRESET'])
 
@@ -556,7 +575,7 @@ class MomongaSkWrapper:
             # estimated execution time: 0.0096s*(2^(DURATION=8)+1)*28 = 69.1s
             if 'EPANDESC' in res:
                 try:
-                    return SkScanResponse(res, self.device_strategy.decode_scan_side)
+                    return SkScanResponse(res)
                 except MomongaSkResponseNotExpected as err:
                     unreadable = err
                     logger.warning('A PAN was announced but its description '
@@ -594,14 +613,13 @@ class MomongaSkWrapper:
         raise MomongaSkJoinFailure('Could not establish a PANA session.')
 
     def skterm(self,
-               lock_timeout: int | float = -1,
                deadline: float | None = None,
                ) -> None:
         logger.debug('Trying to terminate the session...')
         res = self.exec_command(['SKTERM'], ['EVENT 27', 'EVENT 28'],
-                                lock_timeout=lock_timeout, deadline=deadline)
+                                deadline=deadline)
         if res[-1].startswith('EVENT 28'):
-            logger.warning('There was no session to terminate.')
+            logger.warning('The session was terminated without an answer from the smart meter.')
 
     def sksendto(self,
                  ip6_addr: str,
@@ -610,15 +628,11 @@ class MomongaSkWrapper:
                  port: int = ECHONET_LITE_PORT,
                  sec: int = 2,
                  side: int = 0,
-                 timeout: int | float | None = _SK_COMMAND_LIMIT,
-                 lock_timeout: int | float = -1,
                  deadline: float | None = None,
                  ) -> None:
         self.exec_command(
             self.device_strategy.sksendto_args(handle, ip6_addr, port, sec, side, len(data)),
             payload=data,
-            timeout=timeout,
-            lock_timeout=lock_timeout,
             deadline=deadline,
         )
 

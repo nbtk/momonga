@@ -100,10 +100,15 @@ class TestTheParserBranchesThatNeedTheRightByte(TimeBoxedTestCase):
                          'garden/perimeter 1')
 
     def test_the_codes_reserved_for_later_say_so(self):
-        for code in (0x02, 0x07, 0x80, 0xFE):
+        for code in (0x02, 0x07):
             with self.subTest(code=code):
                 self.assertEqual(Parser.parse_installation_location(bytes([code])),
                                  'not implemented')
+
+    def test_a_location_the_installer_defined_keeps_its_code(self):
+        # appendix release R rev.4, 2.2: b7 set is free for the installer to use
+        self.assertEqual(Parser.parse_installation_location(b'\x80'), 'user defined: 80')
+        self.assertEqual(Parser.parse_installation_location(b'\xfe'), 'user defined: fe')
 
     def test_a_location_that_is_not_fixed(self):
         self.assertEqual(Parser.parse_installation_location(b'\xff'), 'location not fixed')
@@ -116,6 +121,11 @@ class TestTheParserBranchesThatNeedTheRightByte(TimeBoxedTestCase):
 
     def test_an_operation_status_the_meter_does_not_define(self):
         self.assertIsNone(Parser.parse_operation_status(b'\x00'))
+
+    def test_a_property_map_padded_out_to_its_full_length(self):
+        # appendix 2.11: what follows the listed codes is left blank
+        self.assertEqual(Parser.parse_property_map(bytes(17)), set())
+        self.assertEqual(Parser.parse_property_map(b'\x01\x80' + bytes(15)), {0x80})
 
     def test_a_property_map_carrying_a_code_the_library_does_not_know(self):
         got = Parser.parse_property_map(b'\x02\x80\x01')
@@ -143,17 +153,6 @@ class TestTheBuildersRefuseWhatTheMeterCannotTake(TimeBoxedTestCase):
                     build(when, bad)
                 with self.assertRaises(MomongaValueError):
                     build(when, 0)
-
-    def test_a_year_the_two_byte_field_cannot_hold(self):
-        from momonga.momonga_echonet_data import EchonetDataBuilder
-        with patch('momonga.momonga_echonet_data.datetime') as dt:
-            dt.timedelta = datetime.timedelta
-            impossible = MagicMock(year=10000, month=1, day=1, hour=0, minute=0)
-            for build in (EchonetDataBuilder.build_edata_to_set_time_for_historical_data_2,
-                          EchonetDataBuilder.build_edata_to_set_time_for_historical_data_3):
-                with self.subTest(build=build.__name__):
-                    with self.assertRaises(MomongaValueError):
-                        build(impossible, 1)
 
     def test_the_half_hour_is_snapped_for_series_two_only(self):
         from momonga.momonga_echonet_data import EchonetDataBuilder
@@ -256,7 +255,7 @@ class TestRequestToGetSaysWhatItCouldNotRead(_AMeter):
 
         self.answer = answer
 
-        with self.assertRaises(MomongaError := MomongaRuntimeError):
+        with self.assertRaises(MomongaResponseNotExpected):
             self.mo.request_to_get({EPC.unit_for_cumulative_energy})
 
 

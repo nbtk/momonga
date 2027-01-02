@@ -28,7 +28,7 @@ LOG_METHODS = ('debug', 'info', 'warning', 'error', 'critical', 'exception')
 
 def _trees():
     for path in SOURCES:
-        yield path, ast.parse(path.read_text())
+        yield path, ast.parse(path.read_text(encoding='utf-8'))
 
 
 class TestThePackageNamesWhatItExports(TimeBoxedTestCase):
@@ -59,7 +59,7 @@ class TestThePackageNamesWhatItExports(TimeBoxedTestCase):
     def test_the_marker_is_there_and_ships(self):
         self.assertTrue(pathlib.Path('momonga/py.typed').is_file())
         self.assertIn("package_data={'momonga': ['py.typed']}",
-                      pathlib.Path('setup.py').read_text())
+                      pathlib.Path('setup.py').read_text(encoding='utf-8'))
 
 
 class TestALogLineIsBuiltOnlyWhenItIsWanted(TimeBoxedTestCase):

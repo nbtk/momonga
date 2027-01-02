@@ -1,9 +1,7 @@
 import asyncio
 import collections
 import datetime
-import functools
 import logging
-import math
 import time
 
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +12,7 @@ from typing import Any, Self, TypeVar
 from .momonga import Momonga
 from .momonga_echonet_enum import EchonetPropertyCode
 from .momonga_exception import MomongaRuntimeError
+from .momonga_session_manager import MomongaSessionManager, require_count
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +56,7 @@ class AsyncMomonga:
                  scan_retries: int = 3,
                  join_retries: int = 3,
                  ) -> None:
+        require_count('max_workers', max_workers)
         self._sync = Momonga(rbid, pwd, dev, baudrate, reset_dev, reopen_delays,
                              scan_retries, join_retries)
         self._orphaned: collections.deque[tuple[Momonga.Notification, Any]] = collections.deque()
@@ -66,6 +66,9 @@ class AsyncMomonga:
                                                   thread_name_prefix='momonga-notif')
         self._life_executor = ThreadPoolExecutor(max_workers=_RESERVED_WORKERS,
                                                  thread_name_prefix='momonga-life')
+        # of its own: what it has to end may be what fills the one above
+        self._close_executor = ThreadPoolExecutor(max_workers=_RESERVED_WORKERS,
+                                                  thread_name_prefix='momonga-close')
 
     def _run(self,
              fn: Callable[..., _Result],
@@ -73,15 +76,27 @@ class AsyncMomonga:
              executor: ThreadPoolExecutor | None = None,
              ) -> asyncio.Future[_Result]:
         loop = asyncio.get_running_loop()
+        local = self._sync._local       # pyright: ignore[reportPrivateUsage]
+        life = self._sync._life         # pyright: ignore[reportPrivateUsage]
+
+        def call() -> _Result:
+            # it belongs to the life it was asked for in, not to the one a worker
+            # comes free in: whatever close() ended does not open the session again
+            # from the queue
+            local.life = life
+            try:
+                return fn(*args)
+            finally:
+                local.life = None
+
         try:
-            return loop.run_in_executor(executor or self._executor,
-                                        functools.partial(fn, *args))
+            return loop.run_in_executor(executor or self._executor, call)
         except RuntimeError as e:
             raise MomongaRuntimeError('Momonga is not open.') from e
 
     @property
     def xmit_retries(self) -> int:
-        """How many times one request is sent again before it is given up on.
+        """How many times one request may be sent, the first time included.
 
         Running out raises MomongaNeedToReopen.
         """
@@ -95,9 +110,10 @@ class AsyncMomonga:
     def recv_timeout(self) -> int | float:
         """Seconds to wait for an answer before sending the request again.
 
-        Multiplied by xmit_retries, this is roughly how long a silent meter is
-        waited on, not counting time spent waiting to transmit, which
-        xmit_timeout bounds.
+        An answer that comes after that is still taken, as long as the request
+        is being sent again. Multiplied by xmit_retries, this is roughly how long
+        a silent meter is waited on, not counting time spent waiting to transmit,
+        which xmit_timeout bounds.
         """
         return self._sync.recv_timeout
 
@@ -109,9 +125,10 @@ class AsyncMomonga:
     def xmit_timeout(self) -> int | float:
         """Seconds one request may spend waiting to transmit.
 
-        Zero gives up without waiting. The longest wait the gate itself will run
-        is 3600. Exceeding it raises MomongaXmitTimeout, which reopen_delays
-        covers. The allowance is for the whole request, not for each retry.
+        The time the module takes to accept the packet counts too, so zero sends
+        nothing and fails every request. Exceeding it raises MomongaXmitTimeout,
+        which reopen_delays covers. The allowance is for the whole request, not
+        for each retry.
         """
         return self._sync.xmit_timeout
 
@@ -137,7 +154,8 @@ class AsyncMomonga:
     def is_open(self) -> bool:
         """Whether a session is up.
 
-        False while reopen() is rebuilding one.
+        False while reopen() is rebuilding one, and True until then even if the
+        session has been lost: a request that failed does not change it.
         """
         return self._sync.is_open
 
@@ -164,8 +182,8 @@ class AsyncMomonga:
     def lqi(self) -> int | None:
         """Link quality of the last frame from the meter, 0 to 255.
 
-        None until a frame has arrived, and None again after the session is
-        rebuilt. BP35A1 and UDG-1-WSNE do not report it, so it stays None
+        None before the first frame of a session. open() itself gets a few, so it
+        is set by the time that returns. BP35A1 and UDG-1-WSNE do not report it, so it stays None
         there.
         """
         return self._sync.lqi
@@ -181,8 +199,22 @@ class AsyncMomonga:
         return self._sync.rssi
 
     async def __aenter__(self) -> Self:
-        await self._run(self._sync.open, executor=self._life_executor)
+        try:
+            await self._run(self._sync.open, executor=self._life_executor)
+        except asyncio.CancelledError:
+            # __aexit__ is not called for a block that was never entered, and the
+            # thread opening the session would go on to leave it open
+            ended = self._sync._begin_closing()     # pyright: ignore[reportPrivateUsage]
+            await asyncio.shield(self._run(self._close_quietly, ended, executor=self._close_executor))
+            raise
         return self
+
+    def _close_quietly(self, ended: MomongaSessionManager) -> None:
+        try:
+            self._sync._finish_closing(ended)   # pyright: ignore[reportPrivateUsage]
+        except Exception as e:
+            logger.warning('Failed to close the session whose opening was cancelled. %s: %s',
+                           type(e).__name__, e)
 
     async def __aexit__(self,
                         exc_type: type[BaseException] | None,
@@ -190,7 +222,7 @@ class AsyncMomonga:
                         exc_tb: TracebackType | None) -> None:
         try:
             try:
-                await self._run(self._sync.close, executor=self._life_executor)
+                await self.close()
             except Exception:
                 if exc_val is None:
                     raise
@@ -201,12 +233,18 @@ class AsyncMomonga:
             self._executor.shutdown(wait=False)
             self._notif_executor.shutdown(wait=False)
             self._life_executor.shutdown(wait=False)
+            self._close_executor.shutdown(wait=False)
 
-    async def open(self) -> None:
+    async def open(self) -> Self:
         await self._run(self._sync.open, executor=self._life_executor)
+        return self
 
     async def close(self) -> None:
-        await self._run(self._sync.close, executor=self._life_executor)
+        # here and not in the worker, which may be a while in coming
+        ended = self._sync._begin_closing()     # pyright: ignore[reportPrivateUsage]
+        finish = self._sync._finish_closing     # pyright: ignore[reportPrivateUsage]
+        # shielded, as it is to be closed even if nobody waits for that any more
+        await asyncio.shield(self._run(finish, ended, executor=self._close_executor))
 
     async def reopen(self) -> None:
         await self._run(self._sync.reopen, executor=self._life_executor)
@@ -214,24 +252,31 @@ class AsyncMomonga:
     async def get_notification(self,
                                timeout: int | float | None = None,
                                ) -> Momonga.Notification | None:
-        while self._orphaned:
-            held, session = self._orphaned.popleft()
-            if self._sync.is_open and self._sync.session_manager is session:
-                return held
+        """Take one notification the meter sent of its own accord.
 
+        Waits up to timeout seconds, or until one arrives when timeout is None,
+        and returns None if the wait runs out. Unlike the one in Momonga it waits
+        on past a frame that could not be made out, and if the session ends under
+        the wait it raises: MomongaRuntimeError after close(), MomongaNeedToReopen
+        if the session was lost.
+
+        An INFC is answered for you when it arrives, whether or not anybody is
+        reading.
+        """
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
+            # every time round: a read that was given up on may be taking the
+            # notification this one is waiting for
+            while self._orphaned:
+                held, session = self._orphaned.popleft()
+                if self._sync.is_open and self._sync.session_manager is session:
+                    return held
+
             poll: int | float = _NOTIFICATION_POLL
             if deadline is not None:
                 poll = min(poll, max(0.0, deadline - time.monotonic()))
-            # the poll slice is this loop's business; the reply may use what the
-            # caller actually allowed, which is everything when they set no timeout
-            reply_budget = (math.inf if deadline is None
-                            else max(0.0, deadline - time.monotonic()))
             reading: asyncio.Future[Momonga.Notification | None] = self._run(
-                self._sync._read_notification,  # pyright: ignore[reportPrivateUsage]
-                poll, reply_budget,
-                executor=self._notif_executor)
+                self._sync.get_notification, poll, executor=self._notif_executor)
             try:
                 notif = await asyncio.shield(reading)
             except asyncio.CancelledError:
@@ -262,8 +307,9 @@ class AsyncMomonga:
         """Yield notifications the meter sends of its own accord, as they arrive.
 
         timeout bounds each individual wait, not the stream: a wait that runs out
-        yields nothing and the next one begins. Nothing ends this generator on its
-        own - break out of the loop, or leave the session.
+        yields nothing and the next one begins. It does not end by itself: break
+        out of the loop, or have it raise what get_notification() raises when the
+        session ends.
         """
         while True:
             notif = await self.get_notification(timeout=timeout)
@@ -335,7 +381,7 @@ class AsyncMomonga:
     async def set_day_for_historical_data_1(self, day: int = 0) -> None:
         await self._run(self._sync.set_day_for_historical_data_1, day)
 
-    async def get_day_for_historical_data_1(self) -> int:
+    async def get_day_for_historical_data_1(self) -> int | None:
         return await self._run(self._sync.get_day_for_historical_data_1)
 
     async def get_instantaneous_power(self) -> int | None:
@@ -354,7 +400,7 @@ class AsyncMomonga:
             self,
             timestamp: datetime.datetime | None = None,
             num_of_data_points: int = 12,
-    ) -> list[dict[str, datetime.datetime | dict[str, int | float | None]]]:
+    ) -> list[dict[str, datetime.datetime | None | dict[str, int | float | None]]]:
         return await self._run(
             self._sync.get_historical_cumulative_energy_2, timestamp, num_of_data_points)
 
@@ -371,7 +417,7 @@ class AsyncMomonga:
             self,
             timestamp: datetime.datetime | None = None,
             num_of_data_points: int = 10,
-    ) -> list[dict[str, datetime.datetime | dict[str, int | float | None]]]:
+    ) -> list[dict[str, datetime.datetime | None | dict[str, int | float | None]]]:
         return await self._run(
             self._sync.get_historical_cumulative_energy_3, timestamp, num_of_data_points)
 

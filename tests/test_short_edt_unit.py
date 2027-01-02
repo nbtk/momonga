@@ -14,7 +14,6 @@ kept here.
 Run:
   python -m unittest tests/test_short_edt_unit.py -v
 """
-import datetime
 import logging
 import queue
 import unittest

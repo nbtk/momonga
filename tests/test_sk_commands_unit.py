@@ -58,13 +58,6 @@ class TestTheCommandsAreWrittenAsTheModuleExpects(_WithAStubbedCommand):
 
         self.assertEqual(self.sent, [['SKRESET']])
 
-    def test_skver_and_skappver_ask_for_their_own_line(self):
-        self.replies = [['EVER 1.2.10'], ['EAPPVER rl7023']]
-        self.skw.skver()
-        self.skw.skappver()
-
-        self.assertEqual(self.sent, [['SKVER'], ['SKAPPVER']])
-
     def test_skinfo(self):
         self.replies = [['EINFO FE80::1 AABBCCDDEEFF0011 21 8888 0']]
         self.skw.skinfo()

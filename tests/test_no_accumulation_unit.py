@@ -12,6 +12,7 @@ Run:
 import gc
 import queue
 import threading
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -28,7 +29,7 @@ def _fake_port_open(self):
     real, because it is the thread most likely to be left behind."""
     self._ser = MagicMock()
     self._ser.closed = False
-    self._ser.readline.return_value = b''
+    self._ser.readline.side_effect = lambda: time.sleep(0.001) or b''
     for q in list(self.subscribers.values()):
         while not q.empty():
             q.get()

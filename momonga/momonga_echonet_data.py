@@ -4,13 +4,29 @@ from collections.abc import Callable
 from typing import Any
 
 from .momonga_echonet_enum import EchonetPropertyCode
-from .momonga_exception import (MomongaResponseNotExpected, MomongaRuntimeError,
-                                MomongaValueError)
+from .momonga_exception import MomongaResponseNotExpected, MomongaValueError
 
 _CUMULATIVE_ENERGY_MISSING = 0xFFFFFFFE
 # not measured, overflow, underflow. The energies have no codes for the last two.
 _NOT_A_POWER = (0x7FFFFFFE, 0x7FFFFFFF, -0x80000000)
 _NOT_A_CURRENT = (0x7FFE, 0x7FFF, -0x8000)
+# what a history holds for its day or its time until one has been set
+_DAY_NOT_SET = 0xFF
+_YEAR_NOT_SET = 0xFFFF
+
+
+# the meter is in Japan and its clock is set to that, wherever this runs
+_JAPAN = datetime.timezone(datetime.timedelta(hours=9), 'JST')
+
+
+def now_in_japan() -> datetime.datetime:
+    return datetime.datetime.now(_JAPAN).replace(tzinfo=None)
+
+
+def _as_the_meter_has_it(timestamp: datetime.datetime) -> datetime.datetime:
+    if timestamp.tzinfo is None:
+        return timestamp
+    return timestamp.astimezone(_JAPAN).replace(tzinfo=None)
 
 
 def _require_edt(edt: bytes | None, at_least: int, what: str) -> None:
@@ -20,8 +36,8 @@ def _require_edt(edt: bytes | None, at_least: int, what: str) -> None:
     declares a shorter PDC than the property needs reads as a plausible wrong
     value: three bytes of a four-byte cumulative energy comes back 256 times
     small, and a truncated historical series comes back padded with readings
-    of zero. Neither the raw-value fallback in get_notification nor the one in
-    request_to_get can see that, because both are looking for an exception.
+    of zero. The raw-value fallback in get_notification cannot see that, because
+    it is looking for an exception.
     """
     if edt is None or len(edt) < at_least:
         raise MomongaResponseNotExpected(
@@ -37,6 +53,18 @@ def _scaled_energy(raw: int,
     if raw == _CUMULATIVE_ENERGY_MISSING:
         return None
     return raw * energy_unit * energy_coefficient
+
+
+def _history_time(edt: bytes) -> datetime.datetime | None:
+    """The time a history starts from, or None where none has been set."""
+    year = int.from_bytes(edt[0:2], 'big')
+    if year == _YEAR_NOT_SET:
+        return None
+    return datetime.datetime(year, edt[2], edt[3], edt[4], edt[5])
+
+
+def _earlier(timestamp: datetime.datetime | None, minutes: int) -> datetime.datetime | None:
+    return None if timestamp is None else timestamp - datetime.timedelta(minutes=minutes)
 
 
 class EchonetProperty:
@@ -107,8 +135,8 @@ class EchonetDataParser:
             location_code = code >> 3
             location = location_map[location_code]
             location += ' ' + str(code & 0x07)
-        elif 0x80 <= code <= 0xFE:  # reserved for future use
-            location = 'not implemented'
+        elif 0x80 <= code <= 0xFE:  # left to whoever installs the meter
+            location = 'user defined: %02x' % code
         elif code == 0xFF:
             location = 'location not fixed'
         else:
@@ -175,7 +203,7 @@ class EchonetDataParser:
         property_map = edt[1:]
         properties: set[EchonetPropertyCode | int] = set()
         if num_of_properties < 16:
-            for prop_code in property_map:
+            for prop_code in property_map[:num_of_properties]:  # the rest may be padding
                 try:
                     prop_code = EchonetPropertyCode(prop_code)
                 except ValueError:
@@ -263,7 +291,7 @@ class EchonetDataParser:
                     0x0D: 10000}
         unit = unit_map.get(unit_index)
         if unit is None:
-            raise MomongaRuntimeError('The unit obtained for cumulative energy (%X) is not defined.' % unit_index)
+            raise MomongaResponseNotExpected('The unit obtained for cumulative energy (%X) is not defined.' % unit_index)
 
         return unit
 
@@ -276,24 +304,26 @@ class EchonetDataParser:
     ) -> list[dict[str, datetime.datetime | int | float | None]]:
         _require_edt(edt, 2 + 48 * 4, 'a historical cumulative energy 1')
         day = int.from_bytes(edt[0:2], 'big')
-        timestamp = datetime.datetime.combine(datetime.date.today(), datetime.datetime.min.time())
-        timestamp -= datetime.timedelta(days=day)
+        midnight = None
+        if day != _DAY_NOT_SET:
+            midnight = (datetime.datetime.combine(now_in_japan().date(), datetime.time.min)
+                        - datetime.timedelta(days=day))
         energy_data_points = edt[2:]
         historical_cumulative_energy: list[dict[str, datetime.datetime | int | float | None]] = []
         for i in range(48):
             j = i * 4
             cumulative_energy = _scaled_energy(int.from_bytes(energy_data_points[j:j + 4], 'big'),
                                                 energy_unit, energy_coefficient)
+            timestamp = None if midnight is None else midnight + datetime.timedelta(minutes=30 * i)
             historical_cumulative_energy.append({'timestamp': timestamp, 'cumulative energy': cumulative_energy})
-            timestamp += datetime.timedelta(minutes=30)
 
         return historical_cumulative_energy
 
     @classmethod
-    def parse_day_for_historical_data_1(cls, edt: bytes) -> int:
+    def parse_day_for_historical_data_1(cls, edt: bytes) -> int | None:
         _require_edt(edt, 1, 'a day for historical data 1')
         day = int.from_bytes(edt, 'big')
-        return day
+        return None if day == _DAY_NOT_SET else day
 
     @classmethod
     def parse_instantaneous_power(cls, edt: bytes) -> int | None:
@@ -333,16 +363,15 @@ class EchonetDataParser:
             edt: bytes,
             energy_unit: int | float,
             energy_coefficient: int,
-    ) -> list[dict[str, datetime.datetime |
+    ) -> list[dict[str, datetime.datetime | None |
                          dict[str, int | float | None]]]:
         _require_edt(edt, 7, 'a historical cumulative energy 2')
         num_of_data_points = edt[6]
         _require_edt(edt, 7 + num_of_data_points * 8,
                      'a historical cumulative energy 2 of %d points' % num_of_data_points)
-        year = int.from_bytes(edt[0:2], 'big')
         energy_data_points = edt[7:]
-        timestamp = datetime.datetime(year, edt[2], edt[3], edt[4], edt[5])
-        historical_cumulative_energy: list[dict[str, datetime.datetime | dict[str, int | float | None]]] = []
+        timestamp = _history_time(edt)
+        historical_cumulative_energy: list[dict[str, datetime.datetime | None | dict[str, int | float | None]]] = []
         for i in range(num_of_data_points):
             j = i * 8
             normal_direction_energy = _scaled_energy(int.from_bytes(energy_data_points[j:j + 4], 'big'),
@@ -355,22 +384,15 @@ class EchonetDataParser:
                 {'timestamp': timestamp,
                  'cumulative energy': {'normal direction': normal_direction_energy,
                                        'reverse direction': reverse_direction_energy}})
-            timestamp -= datetime.timedelta(minutes=30)
+            timestamp = _earlier(timestamp, 30)
 
         return historical_cumulative_energy
 
     @classmethod
     def parse_time_for_historical_data_2(cls, edt: bytes) -> dict[str, datetime.datetime | None | int]:
         _require_edt(edt, 7, 'a time for historical data 2')
-        year = int.from_bytes(edt[0:2], 'big')
-        if year == 0xFFFF:
-            timestamp = None
-        else:
-            timestamp = datetime.datetime(year, edt[2], edt[3], edt[4], edt[5])
-
-        num_of_data_points = edt[6]
-        return {'timestamp': timestamp,
-                'number of data points': num_of_data_points}
+        return {'timestamp': _history_time(edt),
+                'number of data points': edt[6]}
 
     @classmethod
     def parse_historical_cumulative_energy_3(
@@ -378,16 +400,15 @@ class EchonetDataParser:
             edt: bytes,
             energy_unit: int | float,
             energy_coefficient: int,
-    ) -> list[dict[str, datetime.datetime |
+    ) -> list[dict[str, datetime.datetime | None |
                         dict[str, int | float | None]]]:
         _require_edt(edt, 7, 'a historical cumulative energy 3')
         num_of_data_points = edt[6]
         _require_edt(edt, 7 + num_of_data_points * 8,
                      'a historical cumulative energy 3 of %d points' % num_of_data_points)
-        year = int.from_bytes(edt[0:2], 'big')
         energy_data_points = edt[7:]
-        timestamp = datetime.datetime(year, edt[2], edt[3], edt[4], edt[5])
-        historical_cumulative_energy: list[dict[str, datetime.datetime | dict[str, int | float | None]]] = []
+        timestamp = _history_time(edt)
+        historical_cumulative_energy: list[dict[str, datetime.datetime | None | dict[str, int | float | None]]] = []
         for i in range(num_of_data_points):
             j = i * 8
             normal_direction_energy = _scaled_energy(int.from_bytes(energy_data_points[j:j + 4], 'big'),
@@ -400,22 +421,15 @@ class EchonetDataParser:
                 {'timestamp': timestamp,
                  'cumulative energy': {'normal direction': normal_direction_energy,
                                        'reverse direction': reverse_direction_energy}})
-            timestamp -= datetime.timedelta(minutes=1)
+            timestamp = _earlier(timestamp, 1)
 
         return historical_cumulative_energy
 
     @classmethod
     def parse_time_for_historical_data_3(cls, edt: bytes) -> dict[str, datetime.datetime | None | int]:
         _require_edt(edt, 7, 'a time for historical data 3')
-        year = int.from_bytes(edt[0:2], 'big')
-        if year == 0xFFFF:
-            timestamp = None
-        else:
-            timestamp = datetime.datetime(year, edt[2], edt[3], edt[4], edt[5])
-
-        num_of_data_points = edt[6]
-        return {'timestamp': timestamp,
-                'number of data points': num_of_data_points}
+        return {'timestamp': _history_time(edt),
+                'number of data points': edt[6]}
 
 
 PARSER_MAP: dict[EchonetPropertyCode | int, Callable[..., Any]] = {
@@ -472,9 +486,7 @@ class EchonetDataBuilder:
         if num_of_data_points < 1 or num_of_data_points > 12:
             raise MomongaValueError('The parameter "num_of_data_points" must be between 1 and 12.')
 
-        if timestamp.year < 1 or timestamp.year > 9999:
-            raise MomongaValueError('The year specified by the parameter "timestamp" must be between 1 and 9999.')
-
+        timestamp = _as_the_meter_has_it(timestamp)
         year = timestamp.year.to_bytes(2, 'big')
         month = timestamp.month.to_bytes(1, 'big')
         day = timestamp.day.to_bytes(1, 'big')
@@ -492,9 +504,7 @@ class EchonetDataBuilder:
         if num_of_data_points < 1 or num_of_data_points > 10:
             raise MomongaValueError('The parameter "num_of_data_points" must be between 1 and 10.')
 
-        if timestamp.year < 1 or timestamp.year > 9999:
-            raise MomongaValueError('The year specified by the parameter "timestamp" must be between 1 and 9999.')
-
+        timestamp = _as_the_meter_has_it(timestamp)
         year = timestamp.year.to_bytes(2, 'big')
         month = timestamp.month.to_bytes(1, 'big')
         day = timestamp.day.to_bytes(1, 'big')

@@ -58,23 +58,29 @@ def manual_recovery():
             with momonga.Momonga(rbid, pwd, dev) as mo:
                 read_forever(mo)
         except momonga.MomongaNeedToReopen as e:
-            report(e)  # the module is answering; a new session is worth having
-        except momonga.MomongaConnectionFailure as e:
-            report(e)  # the module, the port or the radio is not
+            report(e)  # the session is gone; a new one is worth having
+        except (momonga.MomongaConnectionFailure, momonga.MomongaResponseNotExpected) as e:
+            # the module, the port or the radio is not answering, or what the
+            # meter said while connecting could not be read
+            report(e)
             time.sleep(CONNECT_RETRY_DELAY)
 
 
 def automatic_recovery():
     """reopen_delays rebuilds the session; connecting is still yours.
 
-    A schedule ending in repeat() never runs out, so MomongaNeedToReopen never
-    arrives here. open() is outside its scope, so MomongaConnectionFailure does.
+    A schedule ending in repeat() never runs out, so a session lost in the
+    middle of read_forever() never arrives here. open() is outside its scope,
+    so what goes wrong while connecting does: MomongaConnectionFailure,
+    MomongaNeedToReopen if the meter joins and then does not answer, or
+    MomongaResponseNotExpected if its answer could not be read.
     """
     while True:
         try:
             with momonga.Momonga(rbid, pwd, dev, reopen_delays=backoff) as mo:
                 read_forever(mo)
-        except momonga.MomongaConnectionFailure as e:
+        except (momonga.MomongaConnectionFailure, momonga.MomongaNeedToReopen,
+                momonga.MomongaResponseNotExpected) as e:
             report(e)
             time.sleep(CONNECT_RETRY_DELAY)
 
@@ -88,7 +94,8 @@ def no_handler_at_all():
     100 ms - and these give open() about 15 minutes before it gives up.
 
     What that costs: one unreadable response ends the process too, and a meter
-    gone for good is retried silently for as long as the process lives. Call
+    gone for good is retried for as long as the process lives, with nothing but
+    the log to say so. Call
     read_forever(mo) for the first; bound reopen_delays for the second.
     """
     with momonga.Momonga(rbid, pwd, dev,

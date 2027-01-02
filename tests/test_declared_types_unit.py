@@ -32,7 +32,8 @@ from tests._timebox import TimeBoxedTestCase
 _SERIES_48 = bytes([0]) + b''.join((i + 1).to_bytes(4, 'big') * 2 for i in range(48))
 _SERIES_3 = b'\x07\xea\x08\x1d\x0c\x00\x03' + b''.join(
     (i + 1).to_bytes(4, 'big') * 2 for i in range(3))
-_AT_FIXED_TIME = b'\x07\xea\x08\x1d\x0c\x00\x00' + b'\x00\x00\x01\x00' * 2
+_AT_FIXED_TIME = b'\x07\xea\x08\x1d\x0c\x00\x00' + b'\x00\x00\x01\x00'
+_ONE_MINUTE = _AT_FIXED_TIME + b'\x00\x00\x01\x00'
 
 #: What the meter would answer with, per property.
 EDT = {
@@ -55,7 +56,7 @@ EDT = {
     Code.measured_cumulative_energy_reversed: b'\x00\x00\x01\x00',
     Code.cumulative_energy_measured_at_fixed_time: _AT_FIXED_TIME,
     Code.cumulative_energy_measured_at_fixed_time_reversed: _AT_FIXED_TIME,
-    Code.one_minute_measured_cumulative_energy: _AT_FIXED_TIME,
+    Code.one_minute_measured_cumulative_energy: _ONE_MINUTE,
     Code.historical_cumulative_energy_1: _SERIES_48,
     Code.historical_cumulative_energy_1_reversed: _SERIES_48,
     Code.historical_cumulative_energy_2: _SERIES_3,
@@ -108,7 +109,10 @@ class TestEveryGetterReturnsWhatItSaysItDoes(TimeBoxedTestCase):
 
     @staticmethod
     def _answering(edt):
-        mo = Momonga.__new__(Momonga)
+        mo = Momonga('', '', '/dev/ttyUSB0')
+        # the canned history is of whatever day it is; that it is checked
+        # against the day asked for is test_history_choice_unit's business
+        mo._check_history = lambda *_args: None
         mo.is_open = True
         mo.energy_unit = 1
         mo.energy_coefficient = 1
