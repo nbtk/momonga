@@ -52,7 +52,8 @@ def _scaled_energy(raw: int,
     """A cumulative energy reading in kWh, or None where the meter has none."""
     if raw == _CUMULATIVE_ENERGY_MISSING:
         return None
-    return raw * energy_unit * energy_coefficient
+    # the finest unit is 0.0001 kWh; what a float has beyond that is noise
+    return round(raw * energy_unit * energy_coefficient, 4)
 
 
 def _history_time(edt: bytes) -> datetime.datetime | None:
@@ -304,7 +305,7 @@ class EchonetDataParser:
         for raw in (edt[0:2], edt[2:4]):
             current = int.from_bytes(raw, 'big', signed=True)
             currents.append(None if current in _NOT_A_CURRENT
-                            else current * 0.1)  # to Ampere
+                            else current / 10)  # to Ampere
         return {'r phase current': currents[0], 't phase current': currents[1]}
 
     @classmethod

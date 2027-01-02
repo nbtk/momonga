@@ -85,7 +85,7 @@ class TestParseSkLineErxudp(TimeBoxedTestCase):
         self.assertIsInstance(result, SkParsedRxUdp)
         self.assertEqual(result.src_addr, 'FE80::1')
         self.assertEqual(result.lqi, 0x50)
-        self.assertAlmostEqual(result.rssi, 0.275 * 0x50 - 104.27, places=5)
+        self.assertEqual(result.rssi, -82.27)
         self.assertEqual(result.data, bytes.fromhex('1081'))
         self.assertIsInstance(result.rssi, float)
 

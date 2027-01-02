@@ -82,7 +82,7 @@ class TestBP35C2ParseErxudp(TimeBoxedTestCase):
         self.assertIsInstance(result, SkParsedRxUdp)
         self.assertEqual(result.src_addr, 'FE80::1')
         self.assertEqual(result.lqi, 0x50)
-        self.assertAlmostEqual(result.rssi, 0.275 * 0x50 - 104.27, places=5)
+        self.assertEqual(result.rssi, -82.27)
         self.assertEqual(result.data, bytes.fromhex('1081'))
 
     def test_too_few_parts_returns_none(self):
@@ -109,7 +109,11 @@ class TestBP35C2ParseErxudp(TimeBoxedTestCase):
     def test_a_link_quality_of_zero_is_not_a_missing_one(self):
         result = C2.parse_erxudp(_C2_PARTS[:6] + ['00'] + _C2_PARTS[7:])
         self.assertEqual(result.lqi, 0)
-        self.assertAlmostEqual(result.rssi, -104.27, places=5)
+        self.assertEqual(result.rssi, -104.27)
+
+    def test_the_strength_has_no_more_digits_than_it_should(self):
+        result = C2.parse_erxudp(_C2_PARTS[:6] + ['01'] + _C2_PARTS[7:])
+        self.assertEqual(result.rssi, -103.995)
 
 
 

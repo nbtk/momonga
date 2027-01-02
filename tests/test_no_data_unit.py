@@ -66,7 +66,7 @@ class TestEveryEnergyReadingHonoursTheCode(TimeBoxedTestCase):
             STAMP + NO_ENERGY + REAL_ENERGY, UNIT, COEFFICIENT)
 
         self.assertIsNone(got['cumulative energy']['normal direction'])
-        self.assertAlmostEqual(got['cumulative energy']['reverse direction'], 100.0)
+        self.assertEqual(got['cumulative energy']['reverse direction'], 100.0)
 
     def test_series_one(self):
         edt = (0).to_bytes(2, 'big') + NO_ENERGY * 48
@@ -104,7 +104,7 @@ class TestTheInstantaneousReadingsHonourTheirOwnCodes(TimeBoxedTestCase):
             NO_CURRENT + (-33).to_bytes(2, 'big', signed=True))
 
         self.assertIsNone(got['r phase current'])
-        self.assertAlmostEqual(got['t phase current'], -3.3)
+        self.assertEqual(got['t phase current'], -3.3)
 
 
 class TestAReadingOutOfRangeIsNotAReading(TimeBoxedTestCase):
@@ -124,7 +124,7 @@ class TestAReadingOutOfRangeIsNotAReading(TimeBoxedTestCase):
                     code.to_bytes(2, 'big') + (100).to_bytes(2, 'big'))
 
                 self.assertIsNone(got['r phase current'])
-                self.assertAlmostEqual(got['t phase current'], 10.0)
+                self.assertEqual(got['t phase current'], 10.0)
 
 
 class TestARealReadingIsStillARealReading(TimeBoxedTestCase):
@@ -145,7 +145,7 @@ class TestARealReadingIsStillARealReading(TimeBoxedTestCase):
         got = Parser.parse_instantaneous_current(
             (0x7FFD).to_bytes(2, 'big') + (0x7FFD).to_bytes(2, 'big'))
 
-        self.assertAlmostEqual(got['r phase current'], 0x7FFD * 0.1)
+        self.assertEqual(got['r phase current'], 3276.5)
 
     def test_the_most_negative_power_is_kept(self):
         self.assertEqual(Parser.parse_instantaneous_power(
@@ -154,7 +154,7 @@ class TestARealReadingIsStillARealReading(TimeBoxedTestCase):
     def test_the_most_negative_current_is_kept(self):
         got = Parser.parse_instantaneous_current((-32767).to_bytes(2, 'big', signed=True) * 2)
 
-        self.assertAlmostEqual(got['r phase current'], -3276.7)
+        self.assertEqual(got['r phase current'], -3276.7)
 
     def test_zero_is_a_reading_not_a_gap(self):
         self.assertEqual(Parser.parse_measured_cumulative_energy(
@@ -162,7 +162,7 @@ class TestARealReadingIsStillARealReading(TimeBoxedTestCase):
         self.assertEqual(Parser.parse_instantaneous_power((0).to_bytes(4, 'big')), 0)
 
     def test_an_ordinary_reading_is_unchanged(self):
-        self.assertAlmostEqual(Parser.parse_measured_cumulative_energy(
+        self.assertEqual(Parser.parse_measured_cumulative_energy(
             REAL_ENERGY, UNIT, COEFFICIENT), 100.0)
         self.assertEqual(Parser.parse_instantaneous_power(
             (-250).to_bytes(4, 'big', signed=True)), -250)

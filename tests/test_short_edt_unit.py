@@ -186,7 +186,7 @@ class TestTheShortReadingDoesNotReachTheCaller(TimeBoxedTestCase):
         self.assertIn('WARNING', records)
 
     def test_a_full_length_reading_still_comes_through(self):
-        self.assertAlmostEqual(
+        self.assertEqual(
             self._momonga((1234567).to_bytes(4, 'big')).get_measured_cumulative_energy(),
             123456.7)
 

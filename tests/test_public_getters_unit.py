@@ -180,8 +180,8 @@ class TestTheInstantaneousGetters(_AMeterThatAnswers):
     def test_current_is_per_phase_in_ampere(self):
         got = self.mo.get_instantaneous_current()
 
-        self.assertAlmostEqual(got['r phase current'], 5.5)
-        self.assertAlmostEqual(got['t phase current'], -3.3)
+        self.assertEqual(got['r phase current'], 5.5)
+        self.assertEqual(got['t phase current'], -3.3)
 
 
 class TestTheEnergyGetters(_AMeterThatAnswers):
@@ -196,29 +196,29 @@ class TestTheEnergyGetters(_AMeterThatAnswers):
         self.assertEqual(self.mo.get_number_of_effective_digits_for_cumulative_energy(), 6)
 
     def test_cumulative_energy_uses_the_unit_and_coefficient(self):
-        self.assertAlmostEqual(self.mo.get_measured_cumulative_energy(), 100.0)
+        self.assertEqual(self.mo.get_measured_cumulative_energy(), 100.0)
 
     def test_the_reverse_direction_is_a_different_property(self):
-        self.assertAlmostEqual(self.mo.get_measured_cumulative_energy(reverse=True), 200.0)
+        self.assertEqual(self.mo.get_measured_cumulative_energy(reverse=True), 200.0)
         self.assertEqual(self.epcs_asked(), [EPC.measured_cumulative_energy_reversed])
 
     def test_the_one_minute_reading_carries_its_own_timestamp(self):
         got = self.mo.get_one_minute_measured_cumulative_energy()
 
         self.assertEqual(got['timestamp'], datetime.datetime(2026, 8, 23, 12, 34, 0))
-        self.assertAlmostEqual(got['cumulative energy']['normal direction'], 10.0)
-        self.assertAlmostEqual(got['cumulative energy']['reverse direction'], 0.7)
+        self.assertEqual(got['cumulative energy']['normal direction'], 10.0)
+        self.assertEqual(got['cumulative energy']['reverse direction'], 0.7)
 
     def test_the_fixed_time_reading(self):
         got = self.mo.get_cumulative_energy_measured_at_fixed_time()
 
         self.assertEqual(got['timestamp'], datetime.datetime(2026, 8, 23, 12, 0))
-        self.assertAlmostEqual(got['cumulative energy'], 300.0)
+        self.assertEqual(got['cumulative energy'], 300.0)
 
     def test_the_fixed_time_reading_in_reverse_is_a_different_property(self):
         got = self.mo.get_cumulative_energy_measured_at_fixed_time(reverse=True)
 
-        self.assertAlmostEqual(got['cumulative energy'], 400.0)
+        self.assertEqual(got['cumulative energy'], 400.0)
         self.assertEqual(self.epcs_asked(),
                          [EPC.cumulative_energy_measured_at_fixed_time_reversed])
 
@@ -229,14 +229,14 @@ class TestTheHistoricalSeriesGetters(_AMeterThatAnswers):
         points = self.mo.get_historical_cumulative_energy_1(day=2)
 
         self.assertEqual(len(points), 48)
-        self.assertAlmostEqual(points[10]['cumulative energy'], 1.0)
+        self.assertEqual(points[10]['cumulative energy'], 1.0)
         self.assertEqual(self.epcs_asked(SET_C), [EPC.day_for_historical_data_1])
         self.assertEqual(self.epcs_asked(GET), [EPC.historical_cumulative_energy_1])
 
     def test_series_one_in_reverse_is_a_different_property(self):
         points = self.mo.get_historical_cumulative_energy_1(day=2, reverse=True)
 
-        self.assertAlmostEqual(points[0]['cumulative energy'], 50.0)
+        self.assertEqual(points[0]['cumulative energy'], 50.0)
         self.assertEqual(self.epcs_asked(GET),
                          [EPC.historical_cumulative_energy_1_reversed])
 
@@ -246,7 +246,7 @@ class TestTheHistoricalSeriesGetters(_AMeterThatAnswers):
 
         self.assertEqual(len(points), 12)
         self.assertEqual(points[0]['timestamp'], when)
-        self.assertAlmostEqual(points[1]['cumulative energy']['normal direction'], 0.1)
+        self.assertEqual(points[1]['cumulative energy']['normal direction'], 0.1)
         self.assertEqual(self.epcs_asked(SET_C), [EPC.time_for_historical_data_2])
         self.assertEqual(self.epcs_asked(GET), [EPC.historical_cumulative_energy_2])
 

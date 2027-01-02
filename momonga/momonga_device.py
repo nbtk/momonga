@@ -75,7 +75,7 @@ class BP35C2Strategy(DeviceStrategy):
             return None
         lqi = int(quality[0], 16) if quality else None
         return SkParsedRxUdp(src_addr=src_addr, data=bytes.fromhex(data),
-                             lqi=lqi, rssi=None if lqi is None else 0.275 * lqi - 104.27)
+                             lqi=lqi, rssi=None if lqi is None else round(0.275 * lqi - 104.27, 3))
 
     def skscan_command(self, duration: int) -> list[str]:
         return ['SKSCAN', '2', 'FFFFFFFF', str(duration), '0']

@@ -81,7 +81,7 @@ class TestSeriesTwoWalksBackInHalfHours(TimeBoxedTestCase):
 
     def test_it_reads_both_directions_at_each_point(self):
         self.assertEqual(self.points[3]['cumulative energy'],
-                         {'normal direction': 3 * UNIT, 'reverse direction': 6 * UNIT})
+                         {'normal direction': 0.3, 'reverse direction': 0.6})
 
 
 class TestSeriesThreeWalksBackInMinutes(TimeBoxedTestCase):

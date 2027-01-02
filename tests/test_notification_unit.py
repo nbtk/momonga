@@ -44,18 +44,22 @@ class TestEchonetDataParser(TimeBoxedTestCase):
 
     def test_parse_instantaneous_current(self):
         result = EchonetDataParser.parse_instantaneous_current(b'\x00\x64\x00\x32')
-        self.assertAlmostEqual(result['r phase current'], 10.0)
-        self.assertAlmostEqual(result['t phase current'], 5.0)
+        self.assertEqual(result['r phase current'], 10.0)
+        self.assertEqual(result['t phase current'], 5.0)
 
     def test_parse_measured_cumulative_energy(self):
         result = EchonetDataParser.parse_measured_cumulative_energy(b'\x00\x00\x00\x64', 0.1, 1)
-        self.assertAlmostEqual(result, 10.0)
+        self.assertEqual(result, 10.0)
+
+    def test_cumulative_energy_has_no_more_digits_than_its_unit(self):
+        for unit, kwh in ((1, 3), (0.1, 0.3), (0.01, 0.03), (0.001, 0.003), (0.0001, 0.0003)):
+            self.assertEqual(EchonetDataParser.parse_measured_cumulative_energy(b'\x00\x00\x00\x03', unit, 1), kwh)
 
     def test_parse_unit_for_cumulative_energy_kwh(self):
         self.assertEqual(EchonetDataParser.parse_unit_for_cumulative_energy(b'\x00'), 1)
 
     def test_parse_unit_for_cumulative_energy_01kwh(self):
-        self.assertAlmostEqual(EchonetDataParser.parse_unit_for_cumulative_energy(b'\x01'), 0.1)
+        self.assertEqual(EchonetDataParser.parse_unit_for_cumulative_energy(b'\x01'), 0.1)
 
     def test_parse_unit_for_cumulative_energy_10kwh(self):
         self.assertEqual(EchonetDataParser.parse_unit_for_cumulative_energy(b'\x0A'), 10)
@@ -133,7 +137,7 @@ class TestEchonetDataParser(TimeBoxedTestCase):
         result = EchonetDataParser.parse_cumulative_energy_measured_at_fixed_time(
             ts + energy, energy_unit=1, energy_coefficient=1)
         self.assertEqual(result['timestamp'], datetime.datetime(2024, 6, 5, 12, 0, 0))
-        self.assertAlmostEqual(result['cumulative energy'], 100.0)
+        self.assertEqual(result['cumulative energy'], 100.0)
 
     def test_parse_time_for_historical_data_2(self):
         edt = b'\x07\xe8\x06\x05\x0c\x1e\x06'  # 2024-06-05 12:30, 6 points
@@ -172,8 +176,8 @@ class TestEchonetDataParser(TimeBoxedTestCase):
         reverse = b'\x00\x00\x00\xC8'  # 200
         result = EchonetDataParser.parse_one_minute_measured_cumulative_energy(
             ts + normal + reverse, energy_unit=0.1, energy_coefficient=2)
-        self.assertAlmostEqual(result['cumulative energy']['normal direction'], 20.0)
-        self.assertAlmostEqual(result['cumulative energy']['reverse direction'], 40.0)
+        self.assertEqual(result['cumulative energy']['normal direction'], 20.0)
+        self.assertEqual(result['cumulative energy']['reverse direction'], 40.0)
 
 
 # ---------------------------------------------------------------------------
@@ -300,7 +304,7 @@ class TestGetNotification(TimeBoxedTestCase):
         mo.session_manager.notif_q.get.return_value = self._make_frame(data)
         result = mo.get_notification(timeout=1)
         parsed = result['properties'][EchonetPropertyCode.cumulative_energy_measured_at_fixed_time]
-        self.assertAlmostEqual(parsed['cumulative energy'], 20.0)
+        self.assertEqual(parsed['cumulative energy'], 20.0)
 
     def test_malformed_frame_too_short_returns_none(self):
         mo = self._make_momonga()

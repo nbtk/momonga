@@ -44,14 +44,14 @@ class TestItFollowsTheLastFrame(TimeBoxedTestCase):
         mo = _make_mo()
         mo._route_meter_frame(_frame())
         self.assertEqual(mo.lqi, 0x50)
-        self.assertAlmostEqual(mo.rssi, -82.27)
+        self.assertEqual(mo.rssi, -82.27)
 
     def test_the_newest_frame_wins(self):
         mo = _make_mo()
         mo._route_meter_frame(_frame(lqi=0x50, rssi=-82.27))
         mo._route_meter_frame(_frame(lqi=0x20, rssi=-95.27))
         self.assertEqual(mo.lqi, 0x20)
-        self.assertAlmostEqual(mo.rssi, -95.27)
+        self.assertEqual(mo.rssi, -95.27)
 
     def test_a_frame_from_another_object_still_counts(self):
         mo = _make_mo()
@@ -119,7 +119,7 @@ class TestItIsReadableFromAsync(TimeBoxedTestCase):
             self.assertIsNone(mo.lqi)
             mo._sync._route_meter_frame(_frame())
             self.assertEqual(mo.lqi, 0x50)
-            self.assertAlmostEqual(mo.rssi, -82.27)
+            self.assertEqual(mo.rssi, -82.27)
         finally:
             mo._executor.shutdown(wait=False)
             mo._notif_executor.shutdown(wait=False)
