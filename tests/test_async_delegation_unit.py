@@ -13,7 +13,6 @@ async surface has to mirror it, name for name and argument for argument.
 Run:
   python -m unittest tests/test_async_delegation_unit.py -v
 """
-import asyncio
 import inspect
 import threading
 import unittest

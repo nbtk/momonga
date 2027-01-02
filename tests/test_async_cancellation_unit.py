@@ -15,8 +15,7 @@ from momonga.momonga_exception import MomongaRuntimeError
 from momonga.momonga_session_manager import MomongaSessionManager
 
 POLL = 'momonga.momonga_async._NOTIFICATION_POLL'
-from momonga.momonga_async import (_NOTIFICATION_POLL as POLL_SECONDS,
-                                   _RESERVED_WORKERS)
+from momonga.momonga_async import (_RESERVED_WORKERS)
 from tests._timebox import TimeBoxedAsyncTestCase
 
 
