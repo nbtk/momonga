@@ -97,7 +97,7 @@ class TestALockedOutCommandGivesUp(TimeBoxedTestCase):
         try:
             started = time.monotonic()
             with self.assertRaises(MomongaSkCommandBusy):
-                skw.skterm(lock_timeout=0.2)
+                skw.skterm(deadline=time.monotonic() + 0.2)
             self.assertLess(time.monotonic() - started, 5)  # not the command limit
         finally:
             skw._cmd_lock.release()
@@ -107,7 +107,7 @@ class TestALockedOutCommandGivesUp(TimeBoxedTestCase):
         skw._cmd_lock.acquire()
         try:
             with self.assertRaises(MomongaSkCommandBusy) as caught:
-                skw.skterm(lock_timeout=0.1)
+                skw.skterm(deadline=time.monotonic() + 0.1)
             self.assertNotIsInstance(caught.exception, MomongaSkCommandCancelled)
             self.assertIsInstance(caught.exception, MomongaNeedToReopen)  # handlers still work
         finally:
@@ -136,7 +136,7 @@ class TestACancellationIsNotRetried(TimeBoxedTestCase):
 
         started = time.monotonic()
         with self.assertRaises(MomongaNeedToReopen):
-            sm.xmitter(b'\x00')
+            sm.xmitter(b'\x00', timeout=300)
         elapsed = time.monotonic() - started
 
         self.assertLess(elapsed, 1)  # not three rounds of the retry sleep

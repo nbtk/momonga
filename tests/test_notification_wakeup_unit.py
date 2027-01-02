@@ -4,7 +4,6 @@ Unit tests for waking a blocked get_notification() when its feeder goes away.
 Run:
   python -m unittest tests/test_notification_wakeup_unit.py -v
 """
-import queue
 import threading
 import time
 import unittest
@@ -158,7 +157,7 @@ class TestReceiverDeathIsReported(TimeBoxedTestCase):
         sm.receiver_exception = RuntimeError('receiver died')
 
         with self.assertRaises(MomongaNeedToReopen):
-            sm.xmitter(b'\x00')
+            sm.xmitter(b'\x00', timeout=300)
 
         sm.skw.sksendto.assert_not_called()
 

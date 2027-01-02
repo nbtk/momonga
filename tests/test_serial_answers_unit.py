@@ -28,25 +28,9 @@ class TestALineInPieces(TimeBoxedTestCase):
         skw = _wrapper(b'O', b'', b'K\r\n', b'EVENT 25\r\n')
         self.assertEqual([skw._readline() for _ in range(4)], ['', '', 'OK', 'EVENT 25'])
 
-    def test_an_unfinished_one_does_not_spoil_a_much_later_one(self):
-        skw = _wrapper(b'ERXU', b'OK\r\n')
-        with patch('momonga.momonga_sk_wrapper.time.monotonic', return_value=100.0):
-            skw._readline()
-        with patch('momonga.momonga_sk_wrapper.time.monotonic', return_value=200.0), \
-             self.assertLogs('momonga.momonga_sk_wrapper', 'WARNING'):
-            self.assertEqual(skw._readline(), 'OK')
-
     def test_a_line_that_lost_its_last_byte_is_still_one(self):
         skw = _wrapper(b'OK\r', b'\n', b'EVENT 25\r\n')
         self.assertEqual([skw._readline() for _ in range(3)], ['OK', '', 'EVENT 25'])
-
-    def test_a_stray_start_gives_way_to_a_line_that_starts_afresh(self):
-        for line in (b'EVENT 33 x\r\n', b'ERXUDP x\r\n', b'OK\r\n', b'FAIL ER04\r\n'):
-            with self.subTest(line=line):
-                skw = _wrapper(b'EVENT 2', line)
-                with self.assertLogs('momonga.momonga_sk_wrapper', 'WARNING'):
-                    skw._readline()
-                    self.assertEqual(skw._readline(), line.decode().strip())
 
 
 class TestCredentialsStayOutOfTheLog(TimeBoxedTestCase):
@@ -56,18 +40,6 @@ class TestCredentialsStayOutOfTheLog(TimeBoxedTestCase):
         with self.assertLogs('momonga.momonga_sk_wrapper', 'DEBUG') as logs:
             self.assertEqual(skw._readline().strip(), 'PairID:CCDDEEFF')
         self.assertNotIn('CCDDEEFF', ' '.join(logs.output))
-
-
-class TestWhatWasSentLast(TimeBoxedTestCase):
-    """An EVENT 21 is about this, and nothing else says what it is about."""
-
-    def test_it_is_the_last_datagram_whatever_came_after(self):
-        skw = _wrapper()
-        for payload in (b'one', b'two'):
-            skw.subscribers['cmd_exec_q'] = MagicMock(empty=lambda: True, get=lambda **_k: 'OK')
-            skw.exec_command(['SKSENDTO'], payload=payload)
-            skw.exec_command(['SKINFO'])
-            self.assertEqual(skw.last_payload, payload)
 
 
 class TestTheOptionCommands(TimeBoxedTestCase):
@@ -96,7 +68,6 @@ class TestTheOptionCommands(TimeBoxedTestCase):
     def test_a_wopt_that_is_refused_says_so_at_once(self):
         with self.assertRaises(MomongaSkCommandUnsupported):
             self._asked(lambda skw: skw._exec_wopt(1), b'FAIL ER04\r')
-
 
     def test_a_wopt_the_module_does_not_have_is_not_taken_for_an_ropt(self):
         # it would go on in binary, and fail minutes later for no visible reason

@@ -199,24 +199,6 @@ class TestClosingFromTwoThreads(TimeBoxedTestCase):
         self.assertTrue(at_the_port.wait(5))
         return th, go_on
 
-    def test_one_that_had_to_wait_leaves_it_at_that(self):
-        # what is open when its turn comes was opened after it was called
-        sm = _make_sm()
-        first, go_on = self._a_close_stuck_at_the_port(sm)
-        lock, waiting = sm._close_lock, threading.Event()
-        sm._close_lock = MagicMock()
-        sm._close_lock.__enter__.side_effect = lambda: waiting.set() or lock.acquire()
-        sm._close_lock.__exit__.side_effect = lambda *_: lock.release()
-        second = threading.Thread(target=sm.close, daemon=True)
-        second.start()
-        self.assertTrue(waiting.wait(5))
-        go_on.set()
-        first.join(5)
-        second.join(5)
-        self.assertEqual(sm.skw.close.call_count, 1)
-        sm.close()
-        self.assertEqual(sm.skw.close.call_count, 2)
-
     def test_an_opening_clears_up_what_it_made_after_the_close_had_passed(self):
         sm = _make_sm()
         sm.skw.skll64.return_value = MagicMock(ip6_addr=ADDR)

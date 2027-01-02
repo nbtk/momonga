@@ -1,6 +1,5 @@
 import datetime
 import builtins
-import collections
 import contextlib
 import logging
 import queue
@@ -41,14 +40,6 @@ _Parsed = TypeVar('_Parsed')
 logger = logging.getLogger(__name__)
 
 _INFC_RES_XMIT_LIMIT = 15
-
-# who an INFC may be addressed to here: the controller, every controller, and
-# the node itself
-_NODE_PROFILE_EOJ = b'\x0E\xF0\x01'
-_REPLY_AS = {CONTROLLER_EOJ: CONTROLLER_EOJ,
-             CONTROLLER_EOJ[:2] + b'\x00': CONTROLLER_EOJ,
-             _NODE_PROFILE_EOJ: _NODE_PROFILE_EOJ,
-             _NODE_PROFILE_EOJ[:2] + b'\x00': _NODE_PROFILE_EOJ}
 
 
 def _in_hex(epc: object) -> str:
@@ -150,10 +141,6 @@ class Momonga:
         self._changed = threading.Condition()
         self._local: threading.local = threading.local()
 
-        self._infc_pending: collections.deque[
-            tuple[bytes, float, MomongaSessionManager]] = collections.deque()
-        self._infc_lock = threading.Lock()
-        self._infc_answering = False
         self._rbid: str = rbid
         self._pwd: str = pwd
         self._dev: str = dev
@@ -286,39 +273,16 @@ class Momonga:
             return
         seoj = frame.data[ECHONET_SEOJ_SLICE] if len(frame.data) >= 7 else b''
         esv = frame.data[ECHONET_ESV_OFFSET] if len(frame.data) > 10 else -1
-        if esv == EchonetServiceCode.infc and seoj in (SMART_METER_EOJ, _NODE_PROFILE_EOJ):
-            self._answer_infc(frame.data)
+        if esv == EchonetServiceCode.infc and seoj == SMART_METER_EOJ:
+            # not by this thread, which has to go on for the transmission gate to open
+            threading.Thread(target=self._send_infc_res, args=(frame.data, self.session_manager),
+                             name='momonga-infc-res', daemon=True).start()
         if seoj != SMART_METER_EOJ:
             return
         if esv in (EchonetServiceCode.inf, EchonetServiceCode.infc):
             self.session_manager.notif_q.put(frame)
         else:
             self.session_manager.recv_q.put(frame)
-
-    def _answer_infc(self, data: bytes) -> None:
-        """Have an INFC answered by a thread that does nothing else.
-
-        Not by this one: the module's answer to the reply comes after events only
-        the receiver can deal with. One thread sends them all, so that a request
-        never has more than one reply ahead of it.
-        """
-        with self._infc_lock:
-            self._infc_pending.append((data, time.monotonic() + _INFC_RES_XMIT_LIMIT,
-                                       self.session_manager))
-            if self._infc_answering:
-                return
-            threading.Thread(target=self._answer_pending_infcs,
-                             name='momonga-infc-res', daemon=True).start()
-            self._infc_answering = True
-
-    def _answer_pending_infcs(self) -> None:
-        while True:
-            with self._infc_lock:
-                if not self._infc_pending:
-                    self._infc_answering = False
-                    return
-                data, deadline, session_manager = self._infc_pending.popleft()
-            self._send_infc_res(data, session_manager, max(0.0, deadline - time.monotonic()))
 
     def open(self) -> Self:
         """Scan for the PAN and establish the PANA session.
@@ -397,7 +361,7 @@ class Momonga:
         """
         self._finish_closing(self._begin_closing())
 
-    def _begin_closing(self) -> Callable[[], None]:
+    def _begin_closing(self) -> MomongaSessionManager:
         """End everything that is going on, at once. What is left takes time."""
         with self._changed:
             # all at once: a request that began in the new life and still found
@@ -406,15 +370,15 @@ class Momonga:
             life.over = True
             self.is_open = False
             self._changed.notify_all()
-            return self.session_manager.close_later()
+            return self.session_manager
 
     def _end_session(self) -> None:
         self.is_open = False
-        self._finish_closing(self.session_manager.close)
+        self._finish_closing(self.session_manager)
 
-    def _finish_closing(self, close: Callable[[], None]) -> None:
+    def _finish_closing(self, session_manager: MomongaSessionManager) -> None:
         logger.info('Closing Momonga.')
-        close()
+        session_manager.close()
         logger.info('Momonga is closed.')
 
     def reopen(self) -> None:
@@ -652,16 +616,12 @@ class Momonga:
                        session_manager: MomongaSessionManager,
                        timeout: int | float = _INFC_RES_XMIT_LIMIT,
                        ) -> None:
-        reply_as = _REPLY_AS.get(infc_data[ECHONET_DEOJ_SLICE])
-        if (reply_as is None or len(infc_data) < 12
+        if (len(infc_data) < 12
                 or not self._property_block_is_complete(infc_data, infc_data[ECHONET_OPC_OFFSET])):
             logger.warning('Received an INFC that cannot be answered (%d bytes).', len(infc_data))
             return
-        header = (ECHONET_LITE_EHD
-                  + infc_data[ECHONET_TID_SLICE]
-                  + reply_as
-                  + infc_data[ECHONET_SEOJ_SLICE]
-                  + EchonetServiceCode.infc_res.to_bytes(1, 'big'))
+        header = self._build_request_header(int.from_bytes(infc_data[ECHONET_TID_SLICE], 'big'),
+                                            EchonetServiceCode.infc_res)
         opc = infc_data[ECHONET_OPC_OFFSET]
         props = b''
         cur = 12

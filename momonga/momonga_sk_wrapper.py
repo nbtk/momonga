@@ -85,13 +85,6 @@ _PUBLISHER_JOIN_LIMIT = 5
 
 _BUF_CLEAR_LIMIT = 10
 
-# how long the start of a line is kept for the rest of it to arrive. A bridge
-# on the network can stall for seconds in the middle of one
-_PARTIAL_LINE_LIMIT = 30
-
-# what can only be the start of a line, whatever was there before it
-_LINE_STARTS = (b'EVENT ', b'ERXUDP ', b'OK', b'FAIL ')
-
 # SKSCAN's window doubles with each step of DURATION, so widening it without
 # a stop turns a handful of retries into hours. Three steps is what the
 # estimates below were written for; past that a retry repeats the widest
@@ -165,11 +158,6 @@ class MomongaSkWrapper:
         self._port_lock = threading.Lock()
         self._cancelled = False
         self._partial_line = b''
-        self._partial_since = 0.0
-        # the last datagram handed to the module, which is the one an EVENT 21 is
-        # about: the module reports before it takes another command. Only where it
-        # had to look for the address first can the report come after the next one
-        self.last_payload: bytes | None = None
         # asked while opening, when there is no command for a close() to cancel
         self.should_stop: Callable[[], bool] | None = None
 
@@ -339,26 +327,14 @@ class MomongaSkWrapper:
     def _join_partial_line(self, data: bytes) -> bytes:
         """Hold back a line whose end has not arrived yet.
 
-        readline() gives up after the read timeout and returns what it has. Two
-        halves published as two lines mean nothing to whoever waits for them: an
-        OK that came as O and K leaves its command waiting for the full limit.
-
-        A lost byte looks the same as a late one, so what came before is given
-        up as soon as a line can be seen to start afresh, and a line whose last
-        byte is the one missing counts as finished.
+        readline() gives up after the read timeout and returns what it has, and a
+        bridge on the network can stall for longer than that in the middle of one.
         """
-        if self._partial_line and (data.startswith(_LINE_STARTS)
-                                   or time.monotonic() - self._partial_since > _PARTIAL_LINE_LIMIT):
-            logger.warning('Discarding %d bytes of a line that was never finished.',
-                           len(self._partial_line))
+        line = self._partial_line + data
+        if line.endswith((b'\n', b'\r')):
             self._partial_line = b''
-        if data.endswith((b'\n', b'\r')):
-            line, self._partial_line = self._partial_line + data, b''
             return line
-        if data:
-            if not self._partial_line:
-                self._partial_since = time.monotonic()
-            self._partial_line += data
+        self._partial_line = line
         return b''
 
     def received_packet_publisher(self) -> None:
@@ -411,11 +387,11 @@ class MomongaSkWrapper:
                      wait_until: str | list[str] = 'OK',
                      timeout: int | float | None = _SK_COMMAND_LIMIT,
                      payload: bytes | None = None,
-                     lock_timeout: int | float = -1,
                      deadline: float | None = None,
                      should_stop: Callable[[], bool] | None = None,
                      ) -> list[str]:
         masked = _mask_secrets(' '.join(command))
+        lock_timeout: int | float = -1
         if deadline is not None:
             lock_timeout = deadline - time.monotonic()
             if lock_timeout <= 0:
@@ -480,8 +456,6 @@ class MomongaSkWrapper:
         self._raise_if_publisher_died()
         self._raise_if_cancelled()
 
-        if payload is not None:
-            self.last_payload = payload
         self._writeline(line, payload)
 
         deadline = None if timeout is None else time.monotonic() + timeout
@@ -675,12 +649,11 @@ class MomongaSkWrapper:
         raise MomongaSkJoinFailure('Could not establish a PANA session.')
 
     def skterm(self,
-               lock_timeout: int | float = -1,
                deadline: float | None = None,
                ) -> None:
         logger.debug('Trying to terminate the session...')
         res = self.exec_command(['SKTERM'], ['EVENT 27', 'EVENT 28'],
-                                lock_timeout=lock_timeout, deadline=deadline)
+                                deadline=deadline)
         if res[-1].startswith('EVENT 28'):
             logger.warning('The session was terminated without an answer from the smart meter.')
 
@@ -691,15 +664,11 @@ class MomongaSkWrapper:
                  port: int = ECHONET_LITE_PORT,
                  sec: int = 2,
                  side: int = 0,
-                 timeout: int | float | None = _SK_COMMAND_LIMIT,
-                 lock_timeout: int | float = -1,
                  deadline: float | None = None,
                  ) -> None:
         self.exec_command(
             self.device_strategy.sksendto_args(handle, ip6_addr, port, sec, side, len(data)),
             payload=data,
-            timeout=timeout,
-            lock_timeout=lock_timeout,
             deadline=deadline,
         )
 

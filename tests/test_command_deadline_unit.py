@@ -16,7 +16,6 @@ whatever ran next to trip over.
 Run:
   python -m unittest tests/test_command_deadline_unit.py -v
 """
-import threading
 import time
 import unittest
 
@@ -91,19 +90,12 @@ class TestABusyLockStillSaysBusy(TimeBoxedTestCase):
     """The distinction is only worth making if the other name still means what
     the manual says it means."""
 
-    def test_a_lock_someone_else_holds_is_reported_as_busy(self):
+    def test_a_caller_that_can_be_told_to_stop_is_told_so(self):
         module = _Module()
         module._cmd_lock.acquire()
 
         with self.assertRaises(momonga.MomongaSkCommandBusy):
-            module.exec_command(['SKVER'], 'EVER', lock_timeout=0.05)
-
-    def test_that_is_true_for_a_caller_that_can_be_told_to_stop_too(self):
-        module = _Module()
-        module._cmd_lock.acquire()
-
-        with self.assertRaises(momonga.MomongaSkCommandBusy):
-            module.exec_command(['SKVER'], 'EVER', lock_timeout=0.05,
+            module.exec_command(['SKVER'], 'EVER', deadline=time.monotonic() + 0.05,
                                 should_stop=lambda: False)
 
     def test_a_deadline_that_has_not_passed_still_waits_for_the_lock(self):

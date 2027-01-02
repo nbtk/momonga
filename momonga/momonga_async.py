@@ -13,7 +13,7 @@ from typing import Any, Self, TypeVar
 from .momonga import Momonga
 from .momonga_echonet_enum import EchonetPropertyCode
 from .momonga_exception import MomongaRuntimeError
-from .momonga_session_manager import require_count
+from .momonga_session_manager import MomongaSessionManager, require_count
 
 logger = logging.getLogger(__name__)
 
@@ -205,14 +205,14 @@ class AsyncMomonga:
         except asyncio.CancelledError:
             # __aexit__ is not called for a block that was never entered, and the
             # thread opening the session would go on to leave it open
-            rest = self._sync._begin_closing()  # pyright: ignore[reportPrivateUsage]
-            await asyncio.shield(self._run(self._close_quietly, rest, executor=self._close_executor))
+            ended = self._sync._begin_closing()     # pyright: ignore[reportPrivateUsage]
+            await asyncio.shield(self._run(self._close_quietly, ended, executor=self._close_executor))
             raise
         return self
 
-    def _close_quietly(self, rest: Callable[[], None]) -> None:
+    def _close_quietly(self, ended: MomongaSessionManager) -> None:
         try:
-            self._sync._finish_closing(rest)    # pyright: ignore[reportPrivateUsage]
+            self._sync._finish_closing(ended)   # pyright: ignore[reportPrivateUsage]
         except Exception as e:
             logger.warning('Failed to close the session whose opening was cancelled. %s: %s',
                            type(e).__name__, e)
@@ -241,9 +241,8 @@ class AsyncMomonga:
         return self
 
     async def close(self) -> None:
-        # here and not in the worker: if that is late, somebody may have opened
-        # the next session by then
-        rest = self._sync._begin_closing()      # pyright: ignore[reportPrivateUsage]
+        # here and not in the worker, which may be a while in coming
+        ended = self._sync._begin_closing()     # pyright: ignore[reportPrivateUsage]
         finish = self._sync._finish_closing     # pyright: ignore[reportPrivateUsage]
         loop, done = asyncio.get_running_loop(), asyncio.Event()
 
@@ -252,7 +251,7 @@ class AsyncMomonga:
                 loop.call_soon_threadsafe(done.set)
 
         try:
-            closing = self._close_executor.submit(finish, rest)
+            closing = self._close_executor.submit(finish, ended)
         except RuntimeError as e:
             raise MomongaRuntimeError('Momonga is not open.') from e
         closing.add_done_callback(wake_up)

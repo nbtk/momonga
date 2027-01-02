@@ -417,57 +417,6 @@ class TestWhatBeginsAfterAClose(_WithAModule, TimeBoxedTestCase):
         self.assertIsInstance(out[0], MomongaNeedToReopen)
         _until(lambda: module.connected == 0)
 
-    def test_an_open_that_overtakes_the_close(self):
-        module = self._module()
-        mo = self._momonga(module)
-        mo.open()
-        rest = mo._begin_closing()      # and then the thread is slow
-        late = []
-
-        def hook(name):
-            if name == 'SKSCAN' and not late:
-                late.append(_in_thread(rest)[0])
-
-        module.hook = hook
-        mo.open()
-        late[0].join(10)
-        self.assertFalse(late[0].is_alive())
-        self.assertTrue(mo.is_open)
-        self.assertIsInstance(mo.get_instantaneous_power(), int)
-        self.assertEqual(module.connected, 1)
-        mo.close()
-        _until(lambda: module.connected == 0)
-
-    def test_that_close_failing_is_no_reason_not_to_open(self):
-        module = self._module()
-        mo = self._momonga(module)
-        mo.open()
-        rest = mo._begin_closing()
-        close = mo.session_manager.skw.close
-
-        def failing():
-            close()
-            raise OSError('unplugged')
-
-        with patch.object(mo.session_manager.skw, 'close', failing):
-            with self.assertLogs('momonga.momonga_session_manager', 'WARNING') as logs:
-                mo.open()
-        self.assertIn('unplugged', ''.join(logs.output))
-        rest()
-        self.assertIsInstance(mo.get_instantaneous_power(), int)
-        mo.close()
-
-    def test_a_close_that_was_carried_out_is_not_due_any_more(self):
-        module = self._module()
-        mo = self._momonga(module)
-        mo.open()
-        sm = mo.session_manager
-        with patch.object(sm, '_close_locked', wraps=sm._close_locked) as closed:
-            mo.close()
-            mo.open()
-            self.assertEqual(closed.call_count, 1)
-        mo.close()
-
     def _a_reader_waiting_for(self, mo):
         reader, out = _in_thread(lambda: mo.get_notification(timeout=20))
         time.sleep(0.1)
@@ -1001,7 +950,6 @@ class TestAnOpeningThatFailsLeavesNothingOpen(_WithAModule, TimeBoxedTestCase):
                 mo.open()
         mo.session_manager.close()
 
-
     def test_nor_does_one_that_fails_after_the_session_was_up(self):
         mo = self._momonga(self._module())
         real = mo.session_manager.close
@@ -1184,22 +1132,6 @@ class TestTheAsyncWrapper(_WithAModule, TimeBoxedAsyncTestCase):
             go_on.set()
             amo._close_executor.shutdown()
         self.assertIn('unplugged', logs.output[0])
-
-    async def test_closes_nobody_waits_for_do_not_end_what_is_opened_next(self):
-        module = self._module()
-        amo = self._momonga(module, AsyncMomonga)
-        await amo.open()
-        module.hook = lambda name: '' if name == 'SKTERM' else None
-        with patch('momonga.momonga_session_manager._SKTERM_LIMIT', 1):
-            for _ in range(amo._close_executor._max_workers + 1):
-                with self.assertRaises(asyncio.TimeoutError):
-                    await asyncio.wait_for(amo.close(), 0.1)
-            await amo.open()
-        module.hook = None
-        await asyncio.sleep(0.3)
-        self.assertTrue(amo.is_open)
-        self.assertIsInstance(await amo.get_instantaneous_power(), int)
-        await amo.close()
 
     async def _abandon_two_reopens(self, module, amo):
         module.hook = lambda name: '' if name == 'SKSCAN' else None

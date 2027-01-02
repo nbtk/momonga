@@ -1,5 +1,5 @@
 """
-An INFC is answered when it arrives, by whoever it was addressed to.
+An INFC is answered when it arrives.
 
 Tied to get_notification() the answer went out whenever somebody got round to
 reading, and never if nobody did, and the meter asks again meanwhile.
@@ -15,15 +15,12 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from momonga.momonga import Momonga
-from momonga.momonga_device import BP35C2Strategy
 from momonga.momonga_echonet_enum import ECHONET_LITE_PORT
 from momonga.momonga_exception import MomongaNeedToReopen
 from momonga.momonga_response import SkParsedRxUdp
-from momonga.momonga_session_manager import _STOP_RECEIVER, MomongaSessionManager
 from tests._timebox import TimeBoxedTestCase
 
-CONTROLLER, ANY_CONTROLLER = b'\x05\xff\x01', b'\x05\xff\x00'
-NODE, OTHER = b'\x0e\xf0\x01', b'\x05\xff\x02'
+CONTROLLER = b'\x05\xff\x01'
 POWER = b'\x01\xe7\x04\x00\x00\x03\xe8'
 
 
@@ -48,10 +45,10 @@ class _AReceivingMomonga(TimeBoxedTestCase):
 
     def _answer_to(self, frame):
         self.mo._route_meter_frame(frame)
-        for _ in range(500):            # until the thread that answers has gone
-            if not self.mo._infc_answering:
-                break
-            time.sleep(0.01)
+        for th in threading.enumerate():
+            if th.name == 'momonga-infc-res':
+                self.assertTrue(th.daemon)      # it must not keep a program from ending
+                th.join(5)
         try:
             return self.sent.get_nowait()
         except queue.Empty:
@@ -76,22 +73,9 @@ class TestTheReply(_AReceivingMomonga):
                 with self.assertLogs('momonga.momonga', 'WARNING'):
                     self._answer_to(_infc())
                 self.assertIn(0xE7, self.mo.get_notification(timeout=1)['properties'])
-                self.assertFalse(self.mo._infc_answering)
-
-    def test_it_comes_from_whom_it_was_addressed_to(self):
-        for deoj, seoj in ((ANY_CONTROLLER, CONTROLLER), (NODE, NODE),
-                           (b'\x0e\xf0\x00', NODE)):
-            with self.subTest(deoj=deoj.hex()):
-                self.assertEqual(self._answer_to(_infc(deoj))[4:7], seoj)
-
-    def test_the_node_itself_is_answered_but_its_news_is_not_the_meters(self):
-        answer = self._answer_to(_infc(NODE, b'\x01\xd5\x04\x01\x02\x88\x01', seoj=NODE))
-        self.assertEqual(answer[4:10], NODE + NODE)
-        self.assertTrue(self.sm.notif_q.empty())
 
     def test_what_cannot_be_answered_is_not(self):
-        for what, frame in (('somebody else', _infc(OTHER)),
-                            ('cut short', _infc(properties=b'\x01\xe7\x04\x00')),
+        for what, frame in (('cut short', _infc(properties=b'\x01\xe7\x04\x00')),
                             ('more than it counts', _infc(properties=POWER + b'\xe8\x00')),
                             ('no properties at all', _infc(properties=b''))):
             with self.subTest(what), self.assertLogs('momonga.momonga', 'WARNING'):
@@ -120,66 +104,6 @@ class TestWhatAsksForNoReply(_AReceivingMomonga):
                 self.assertIsNone(self._answer_to(SimpleNamespace(data=bytes(answer), lqi=0, rssi=0)))
         with self.subTest('an INFC of something else'):
             self.assertIsNone(self._answer_to(_infc(seoj=b'\x01\x30\x01')))
-
-
-class TestManyAtOnce(_AReceivingMomonga):
-
-    @staticmethod
-    def _answering_threads():
-        return {th for th in threading.enumerate() if th.name == 'momonga-infc-res'}
-
-    def test_one_thread_answers_them(self):
-        held, sending = threading.Event(), threading.Event()
-        self.addCleanup(held.set)
-        answered = []
-
-        def xmitter(payload, timeout=None):
-            sending.set()
-            held.wait(10)
-            answered.append((payload[2:4], timeout))
-
-        self.sm.xmitter = xmitter
-        before = self._answering_threads()
-        self.mo._route_meter_frame(_infc())
-        self.assertTrue(sending.wait(5))
-        for _ in range(5):
-            self.mo._route_meter_frame(_infc())
-        answering, = self._answering_threads() - before
-        self.assertTrue(answering.daemon)       # it must not keep a program from ending
-
-        held.set()
-        for _ in range(500):
-            if not self.mo._infc_answering:
-                break
-            time.sleep(0.01)
-        self.assertEqual(len(answered), 6)
-        self.assertTrue(all(0 < timeout <= 15 for _, timeout in answered))
-
-    def test_the_next_one_finds_a_thread_again(self):
-        for _ in range(3):
-            self.assertIsNotNone(self._answer_to(_infc()))
-            time.sleep(0.02)
-
-
-class TestWhatTheModuleSaysOfTheReply(TimeBoxedTestCase):
-    """EVENT 21 does not say which datagram it is about, and a request took the
-    failure of a reply for its own: it paused and sent itself again."""
-
-    def _published(self, last_payload):
-        sm = MomongaSessionManager('', '', '/dev/ttyUSB0')
-        sm.skw = MagicMock()
-        sm.skw.device_strategy = BP35C2Strategy()
-        sm.skw.last_payload = last_payload
-        sm._pkt_sbsc_q.put('EVENT 21 FE80:0000:0000:0000:0000:0000:0000:0001 0 01')
-        sm._pkt_sbsc_q.put(_STOP_RECEIVER)
-        sm._receiver()
-        return sm.recv_q.qsize()
-
-    def test_it_is_not_passed_to_a_request(self):
-        header = b'\x10\x81\x00\x01' + CONTROLLER + METER
-        self.assertEqual(self._published(header + b'\x7a' + b'\x01\xe7\x00'), 0)
-        self.assertEqual(self._published(header + b'\x62' + b'\x01\xe7\x00'), 1)
-        self.assertEqual(self._published(None), 1)
 
 
 if __name__ == '__main__':

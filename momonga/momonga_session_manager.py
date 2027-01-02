@@ -1,5 +1,4 @@
 import builtins
-import functools
 import logging
 import threading
 import queue
@@ -9,7 +8,6 @@ from collections.abc import Callable
 from types import TracebackType
 from typing import Any, Self
 
-from .momonga_echonet_enum import ECHONET_ESV_OFFSET, EchonetServiceCode
 from .momonga_exception import (MomongaNeedToReopen,
                                 MomongaRuntimeError,
                                 MomongaSkCommandCancelled,
@@ -55,14 +53,12 @@ _GATE_WAIT_RETRY_LIMIT = 60
 GATE_WAIT_LIMIT = _GATE_WAIT_TIMEOUT * _GATE_WAIT_RETRY_LIMIT
 
 
-def _capped_wait(deadline: float | None, cap: int | float) -> int | float:
-    if deadline is None:
-        return cap
+def _capped_wait(deadline: float, cap: int | float) -> int | float:
     return min(cap, max(0.0, deadline - time.monotonic()))
 
 
-def _deadline_passed(deadline: float | None) -> bool:
-    return deadline is not None and time.monotonic() >= deadline
+def _deadline_passed(deadline: float) -> bool:
+    return time.monotonic() >= deadline
 
 
 def require_count(name: str, value: object) -> None:
@@ -113,8 +109,6 @@ class MomongaSessionManager:
         self._rejoin_lock = threading.Lock()
         self._closing = False
         self._close_lock = threading.RLock()
-        self._closes = 0
-        self._close_due = False
         # tells an opening that it is not wanted any more, and goes on telling
         # it: _closing says only what this object was last asked to do
         self.should_stop: Callable[[], bool] | None = None
@@ -144,14 +138,6 @@ class MomongaSessionManager:
     def open(self) -> Self:
         logger.info('Opening a Momonga session...')
         with self._close_lock:  # let a close() that is still at it finish
-            if self._close_due:
-                # somebody was about to, and would take this session for the one
-                # that was meant
-                try:
-                    self._close()
-                except Exception as e:
-                    logger.warning('Failed to close the previous session. %s: %s',
-                                   type(e).__name__, e)
             self._closing = False
         try:
             self._raise_if_closing()
@@ -215,7 +201,7 @@ class MomongaSessionManager:
             cut_short = self._is_closing() and not isinstance(e, MomongaSkCommandCancelled)
             logger.error('Could not open a Momonga session. %s: %s', type(e).__name__, e)
             try:
-                self._close()
+                self.close()
             except Exception as err:
                 logger.warning('Failed to close the session that could not be opened. %s: %s',
                                type(err).__name__, err)
@@ -233,30 +219,9 @@ class MomongaSessionManager:
             raise MomongaSkCommandCancelled('The session was closed while it was being opened.')
 
     def close(self) -> None:
-        self._close(self._closes)
-
-    def close_later(self) -> Callable[[], None]:
-        """What close() would do now, to be called when there is time for it."""
-        rest = functools.partial(self._close, self._closes)
-        self._close_due = True
-        return rest
-
-    def _close(self, closes: int | None = None) -> None:
-        """Close, or leave it at that if somebody did since there had been closes.
-
-        What is open by the time this one's turn comes was opened after that. An
-        opening that clears up after itself has no such way out: it may have gone
-        on past the steps of the close() that ended it.
-        """
         logger.info('Closing the Momonga session...')
         with self._close_lock:
-            if closes is not None and self._closes != closes:
-                return
-            self._close_due = False
-            try:
-                self._close_locked()
-            finally:
-                self._closes += 1
+            self._close_locked()
         logger.info('The Momonga session is closed.')
 
     def _close_locked(self) -> None:
@@ -384,10 +349,6 @@ class MomongaSessionManager:
                     elif num == SkEventNum.session_closed_unanswered:
                         self._close_session_gate()
                         logger.warning('The PANA session ended without an answer from the smart meter.')
-                    elif num == SkEventNum.tx_done and self._last_sent_a_reply():
-                        # not for the request that may be waiting: it would take
-                        # a failure for its own and send again
-                        logger.debug('The module is done with an INFC_Res: %s', parsed.param)
                     elif num in (SkEventNum.tx_done, SkEventNum.neighbor_discovery):
                         if not self._is_restricted_to_xmit():
                             self.recv_q.put(parsed)
@@ -412,11 +373,6 @@ class MomongaSessionManager:
 
         logger.debug('The packet receiver has been stopped.')
 
-    def _last_sent_a_reply(self) -> bool:
-        sent = self.skw.last_payload
-        return (isinstance(sent, bytes) and len(sent) > ECHONET_ESV_OFFSET
-                and sent[ECHONET_ESV_OFFSET] == EchonetServiceCode.infc_res)
-
     def raise_if_receiver_died(self) -> None:
         if self.receiver_exception is not None:
             logger.error('Got an exception from the receiver thread. %s: %s', type(self.receiver_exception).__name__, self.receiver_exception)
@@ -435,14 +391,14 @@ class MomongaSessionManager:
     # states, not providing atomicity.
     def xmitter(self,
                 data: bytes,
-                timeout: int | float | None = None,
+                timeout: int | float,
                 ) -> None:
         xmit_retry_limit      = 3
         gate_wait_retry_limit = _GATE_WAIT_RETRY_LIMIT
         gate_wait_timeout     = _GATE_WAIT_TIMEOUT
         xmit_retry_interval   = 3
         xmitted = False
-        deadline = None if timeout is None else time.monotonic() + timeout
+        deadline = time.monotonic() + timeout
         self.raise_if_receiver_died()
         for _ in range(xmit_retry_limit):
             logger.debug('Waiting for transmission gate to open.')
@@ -468,10 +424,7 @@ class MomongaSessionManager:
                 if not self.session_established:
                     logger.error('Tried to transmit a packet, but no PANA session was established.')
                     raise MomongaNeedToReopen('No PANA session established. Close Momonga and open it again.')
-                if deadline is None:
-                    self.skw.sksendto(self._meter_addr, data)
-                else:
-                    self.skw.sksendto(self._meter_addr, data, deadline=deadline)
+                self.skw.sksendto(self._meter_addr, data, deadline=deadline)
                 xmitted = True
                 break
             except MomongaSkCommandExecutionFailure as e:

@@ -15,7 +15,7 @@ from momonga.momonga_exception import (MomongaNeedToReopen, MomongaXmitTimeout,
                                        MomongaSkCommandCancelled, MomongaSkCommandBusy)
 from momonga.momonga_response import SkParsedRxUdp
 from momonga.momonga_session_manager import MomongaSessionManager
-from momonga.momonga_sk_wrapper import MomongaSkWrapper, _SK_COMMAND_LIMIT
+from momonga.momonga_sk_wrapper import MomongaSkWrapper
 from tests._timebox import TimeBoxedTestCase
 
 
@@ -77,14 +77,6 @@ class TestTheWholeSendIsBounded(TimeBoxedTestCase):
             self._elapsed(mo, sm)
         writeline.assert_called_once()
 
-    def test_a_send_without_a_budget_keeps_the_wrapper_defaults(self):
-        sm = _make_sm()
-        sm.skw = MagicMock()
-        with patch.object(MomongaSkWrapper, 'exec_command') as exec_command:
-            MomongaSkWrapper.sksendto(MomongaSkWrapper('/dev/ttyUSB0'), 'FE80::1', b'\x00')
-        self.assertEqual(exec_command.call_args.kwargs['timeout'], _SK_COMMAND_LIMIT)
-        self.assertEqual(exec_command.call_args.kwargs['lock_timeout'], -1)
-
 
 class TestInfcResBudget(TimeBoxedTestCase):
 
@@ -93,7 +85,6 @@ class TestInfcResBudget(TimeBoxedTestCase):
         sm = MagicMock()
         mo._send_infc_res(_infc_frame().data, sm)
         self.assertEqual(sm.xmitter.call_args.kwargs['timeout'], _INFC_RES_XMIT_LIMIT)
-
 
 
 class TestXmitterBudget(TimeBoxedTestCase):
@@ -117,12 +108,12 @@ class TestXmitterBudget(TimeBoxedTestCase):
         self.assertEqual(wait.call_count, 1)
 
     @patch('momonga.momonga_session_manager.time.sleep')
-    def test_no_budget_keeps_the_full_gate_wait(self, _sleep):
+    def test_the_gate_is_waited_for_an_hour_at_most(self, _sleep):
         sm = _make_sm()
         sm._xmit_allowed.clear()
         with patch.object(sm._xmit_allowed, 'wait', return_value=False) as wait:
             with self.assertRaises(MomongaNeedToReopen):
-                sm.xmitter(b'\x00')
+                sm.xmitter(b'\x00', timeout=7200)
         self.assertEqual(wait.call_args_list[0].kwargs['timeout'], 60)
         self.assertEqual(wait.call_count, 60)
 
@@ -232,7 +223,7 @@ class TestASpentBudgetIsNotReportedAsALostSession(TimeBoxedTestCase):
         with _CaptureLogs() as logs:
             with patch.object(sm._xmit_allowed, 'wait', return_value=False):
                 with self.assertRaises(MomongaNeedToReopen):
-                    sm.xmitter(b'\x00')
+                    sm.xmitter(b'\x00', timeout=300)
         self.assertEqual(len(logs.at('ERROR')), 1)
 
     def test_an_undeliverable_infc_res_stays_a_warning(self):

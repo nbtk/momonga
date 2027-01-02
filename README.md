@@ -95,9 +95,6 @@ PANAセッション管理レイヤのログ
 ## momonga.sk_wrapper_logger
 Wi-SUNモジュールとの通信ログ
 
-## momonga.async_logger
-`AsyncMomonga`のログ
-
 ## Logging Example
 ```python3
 import momonga
