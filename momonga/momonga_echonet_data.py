@@ -67,6 +67,28 @@ def _earlier(timestamp: datetime.datetime | None, minutes: int) -> datetime.date
     return None if timestamp is None else timestamp - datetime.timedelta(minutes=minutes)
 
 
+def _both_directions(edt: bytes, energy_unit: int | float, energy_coefficient: int) -> dict[str, int | float | None]:
+    return {'normal direction': _scaled_energy(int.from_bytes(edt[0:4], 'big'), energy_unit, energy_coefficient),
+            'reverse direction': _scaled_energy(int.from_bytes(edt[4:8], 'big'), energy_unit, energy_coefficient)}
+
+
+def _both_ways(edt: bytes, energy_unit: int | float, energy_coefficient: int, minutes: int,
+               ) -> list[dict[str, datetime.datetime | None | dict[str, int | float | None]]]:
+    _require_edt(edt, 7, 'a historical cumulative energy')
+    _require_edt(edt, 7 + edt[6] * 8, 'a historical cumulative energy of %d points' % edt[6])
+    first = _history_time(edt)
+    return [{'timestamp': _earlier(first, i * minutes),
+             'cumulative energy': _both_directions(edt[7 + i * 8:], energy_unit, energy_coefficient)}
+            for i in range(edt[6])]
+
+
+def named(epc: int) -> EchonetPropertyCode | int:
+    try:
+        return EchonetPropertyCode(epc)
+    except ValueError:
+        return epc
+
+
 class EchonetProperty:
     """A property code on its own, which is what asking for one takes."""
 
@@ -94,12 +116,7 @@ class EchonetDataParser:
     @classmethod
     def parse_operation_status(cls, edt: bytes) -> bool | None:
         _require_edt(edt, 1, 'an operation status')
-        status = int.from_bytes(edt, 'big')
-        if status == 0x30:  # turned on
-            return True
-        if status == 0x31:  # turned off
-            return False
-        return None  # unknown
+        return {b'\x30': True, b'\x31': False}.get(edt)
 
     @classmethod
     def parse_installation_location(cls, edt: bytes) -> str:
@@ -147,25 +164,12 @@ class EchonetDataParser:
     @classmethod
     def parse_standard_version_information(cls, edt: bytes) -> str:
         _require_edt(edt, 4, 'a standard version')
-        version = ''
-        if edt[0] > 0:
-            version += chr(edt[0])
-        if edt[1] > 0:
-            version += chr(edt[1])
-        return version + chr(edt[2]) + '.' + str(edt[3])
+        return ''.join(chr(b) for b in edt[:2] if b) + chr(edt[2]) + '.' + str(edt[3])
 
     @classmethod
     def parse_fault_status(cls, edt: bytes) -> bool | None:
         _require_edt(edt, 1, 'a fault status')
-        status_code = int.from_bytes(edt, 'big')
-        if status_code == 0x41:
-            status = True  # fault occurred
-        elif status_code == 0x42:
-            status = False  # no fault occurred
-        else:
-            status = None  # unknown
-
-        return status
+        return {b'\x41': True, b'\x42': False}.get(edt)
 
     @classmethod
     def parse_manufacturer_code(cls, edt: bytes) -> bytes:
@@ -180,17 +184,12 @@ class EchonetDataParser:
     @classmethod
     def parse_current_time_setting(cls, edt: bytes) -> datetime.time:
         _require_edt(edt, 2, 'a time setting')
-        hour = edt[0]
-        minute = edt[1]
-        return datetime.time(hour=hour, minute=minute, second=0)
+        return datetime.time(edt[0], edt[1])
 
     @classmethod
     def parse_current_date_setting(cls, edt: bytes) -> datetime.date:
         _require_edt(edt, 4, 'a date setting')
-        year = int.from_bytes(edt[0:2], 'big')
-        month = edt[2]
-        day = edt[3]
-        return datetime.date(year=year, month=month, day=day)
+        return datetime.date(int.from_bytes(edt[0:2], 'big'), edt[2], edt[3])
 
     @classmethod
     def parse_property_map(cls, edt: bytes) -> set[EchonetPropertyCode | int]:
@@ -200,37 +199,14 @@ class EchonetDataParser:
         # 16-byte bitmap, so the count says how long the EDT has to be
         _require_edt(edt, 1 + (num_of_properties if num_of_properties < 16 else 16),
                      'a property map of %d properties' % num_of_properties)
-        property_map = edt[1:]
-        properties: set[EchonetPropertyCode | int] = set()
         if num_of_properties < 16:
-            for prop_code in property_map[:num_of_properties]:  # the rest may be padding
-                try:
-                    prop_code = EchonetPropertyCode(prop_code)
-                except ValueError:
-                    pass
-
-                properties.add(prop_code)
-        else:
-            for i in range(len(property_map)):
-                b = property_map[i]
-                for j in range(8):
-                    if b & 1 << j:
-                        prop_code = ((j + 0x08) << 4) + i
-                        try:
-                            prop_code = EchonetPropertyCode(prop_code)
-                        except ValueError:
-                            pass
-
-                        properties.add(prop_code)
-
-        return properties
+            return {named(epc) for epc in edt[1:1 + num_of_properties]}  # the rest may be padding
+        return {named(((bit + 8) << 4) + i) for i, b in enumerate(edt[1:]) for bit in range(8) if b >> bit & 1}
 
     @classmethod
     def parse_route_b_id(cls, edt: bytes) -> dict[str, bytes]:
         _require_edt(edt, 16, 'a route B id')
-        manufacturer_code = edt[1:4]
-        authentication_id = edt[4:]
-        return {'manufacturer code': manufacturer_code, 'authentication id': authentication_id}
+        return {'manufacturer code': edt[1:4], 'authentication id': edt[4:]}
 
     @classmethod
     def parse_one_minute_measured_cumulative_energy(
@@ -243,27 +219,17 @@ class EchonetDataParser:
         timestamp = datetime.datetime(int.from_bytes(edt[0:2], 'big'),
                                       edt[2], edt[3], edt[4], edt[5], edt[6])
 
-        normal_direction_energy = _scaled_energy(int.from_bytes(edt[7:11], 'big'),
-                                                  energy_unit, energy_coefficient)
-
-        reverse_direction_energy = _scaled_energy(int.from_bytes(edt[11:15], 'big'),
-                                                   energy_unit, energy_coefficient)
-
-        return {'timestamp': timestamp,
-                'cumulative energy': {'normal direction': normal_direction_energy,
-                                      'reverse direction': reverse_direction_energy}}
+        return {'timestamp': timestamp, 'cumulative energy': _both_directions(edt[7:], energy_unit, energy_coefficient)}
 
     @classmethod
     def parse_coefficient_for_cumulative_energy(cls, edt: bytes) -> int:
         _require_edt(edt, 4, 'a cumulative energy coefficient')
-        coefficient = int.from_bytes(edt, 'big')
-        return coefficient
+        return int.from_bytes(edt, 'big')
 
     @classmethod
     def parse_number_of_effective_digits_for_cumulative_energy(cls, edt: bytes) -> int:
         _require_edt(edt, 1, 'a number of effective digits')
-        digits = int.from_bytes(edt, 'big')
-        return digits
+        return int.from_bytes(edt, 'big')
 
     @classmethod
     def parse_measured_cumulative_energy(
@@ -329,9 +295,7 @@ class EchonetDataParser:
     def parse_instantaneous_power(cls, edt: bytes) -> int | None:
         _require_edt(edt, 4, 'an instantaneous power')
         power = int.from_bytes(edt, 'big', signed=True)
-        if power in _NOT_A_POWER:
-            return None
-        return power
+        return None if power in _NOT_A_POWER else power
 
     @classmethod
     def parse_instantaneous_current(cls, edt: bytes) -> dict[str, float | None]:
@@ -365,28 +329,7 @@ class EchonetDataParser:
             energy_coefficient: int,
     ) -> list[dict[str, datetime.datetime | None |
                          dict[str, int | float | None]]]:
-        _require_edt(edt, 7, 'a historical cumulative energy 2')
-        num_of_data_points = edt[6]
-        _require_edt(edt, 7 + num_of_data_points * 8,
-                     'a historical cumulative energy 2 of %d points' % num_of_data_points)
-        energy_data_points = edt[7:]
-        timestamp = _history_time(edt)
-        historical_cumulative_energy: list[dict[str, datetime.datetime | None | dict[str, int | float | None]]] = []
-        for i in range(num_of_data_points):
-            j = i * 8
-            normal_direction_energy = _scaled_energy(int.from_bytes(energy_data_points[j:j + 4], 'big'),
-                                                      energy_unit, energy_coefficient)
-
-            reverse_direction_energy = _scaled_energy(int.from_bytes(energy_data_points[j + 4:j + 8], 'big'),
-                                                       energy_unit, energy_coefficient)
-
-            historical_cumulative_energy.append(
-                {'timestamp': timestamp,
-                 'cumulative energy': {'normal direction': normal_direction_energy,
-                                       'reverse direction': reverse_direction_energy}})
-            timestamp = _earlier(timestamp, 30)
-
-        return historical_cumulative_energy
+        return _both_ways(edt, energy_unit, energy_coefficient, 30)
 
     @classmethod
     def parse_time_for_historical_data_2(cls, edt: bytes) -> dict[str, datetime.datetime | None | int]:
@@ -402,28 +345,7 @@ class EchonetDataParser:
             energy_coefficient: int,
     ) -> list[dict[str, datetime.datetime | None |
                         dict[str, int | float | None]]]:
-        _require_edt(edt, 7, 'a historical cumulative energy 3')
-        num_of_data_points = edt[6]
-        _require_edt(edt, 7 + num_of_data_points * 8,
-                     'a historical cumulative energy 3 of %d points' % num_of_data_points)
-        energy_data_points = edt[7:]
-        timestamp = _history_time(edt)
-        historical_cumulative_energy: list[dict[str, datetime.datetime | None | dict[str, int | float | None]]] = []
-        for i in range(num_of_data_points):
-            j = i * 8
-            normal_direction_energy = _scaled_energy(int.from_bytes(energy_data_points[j:j + 4], 'big'),
-                                                      energy_unit, energy_coefficient)
-
-            reverse_direction_energy = _scaled_energy(int.from_bytes(energy_data_points[j + 4:j + 8], 'big'),
-                                                       energy_unit, energy_coefficient)
-
-            historical_cumulative_energy.append(
-                {'timestamp': timestamp,
-                 'cumulative energy': {'normal direction': normal_direction_energy,
-                                       'reverse direction': reverse_direction_energy}})
-            timestamp = _earlier(timestamp, 1)
-
-        return historical_cumulative_energy
+        return _both_ways(edt, energy_unit, energy_coefficient, 1)
 
     @classmethod
     def parse_time_for_historical_data_3(cls, edt: bytes) -> dict[str, datetime.datetime | None | int]:
@@ -487,14 +409,8 @@ class EchonetDataBuilder:
             raise MomongaValueError('The parameter "num_of_data_points" must be between 1 and 12.')
 
         timestamp = _as_the_meter_has_it(timestamp)
-        year = timestamp.year.to_bytes(2, 'big')
-        month = timestamp.month.to_bytes(1, 'big')
-        day = timestamp.day.to_bytes(1, 'big')
-        hour = timestamp.hour.to_bytes(1, 'big')
-        half_hour = 0 if 0 <= timestamp.minute < 30 else 30
-
-        return (year + month + day + hour + half_hour.to_bytes(1, 'big')
-                + num_of_data_points.to_bytes(1, 'big'))
+        return timestamp.year.to_bytes(2, 'big') + bytes([timestamp.month, timestamp.day, timestamp.hour,
+                                                          timestamp.minute // 30 * 30, num_of_data_points])
 
     @classmethod
     def build_edata_to_set_time_for_historical_data_3(cls,
@@ -505,10 +421,5 @@ class EchonetDataBuilder:
             raise MomongaValueError('The parameter "num_of_data_points" must be between 1 and 10.')
 
         timestamp = _as_the_meter_has_it(timestamp)
-        year = timestamp.year.to_bytes(2, 'big')
-        month = timestamp.month.to_bytes(1, 'big')
-        day = timestamp.day.to_bytes(1, 'big')
-        hour = timestamp.hour.to_bytes(1, 'big')
-        minute = timestamp.minute.to_bytes(1, 'big')
-        return (year + month + day + hour + minute
-                + num_of_data_points.to_bytes(1, 'big'))
+        return timestamp.year.to_bytes(2, 'big') + bytes([timestamp.month, timestamp.day, timestamp.hour,
+                                                          timestamp.minute, num_of_data_points])

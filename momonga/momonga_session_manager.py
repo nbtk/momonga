@@ -249,8 +249,7 @@ class MomongaSessionManager:
                                    ' on_meter_frame and will stop when that returns.')
             self._receiver_th = None
 
-        if self.skw.subscribers.get('pkt_sbsc_q') is not None:
-            self.skw.subscribers.pop('pkt_sbsc_q')
+        self.skw.subscribers.pop('pkt_sbsc_q', None)
 
     def _announce_the_end(self) -> None:
         self.notif_q.put(SESSION_ENDED)
@@ -376,12 +375,10 @@ class MomongaSessionManager:
                 data: bytes,
                 timeout: int | float,
                 ) -> None:
-        xmit_retry_limit = 3
         xmit_retry_interval = 3
-        xmitted = False
         deadline = time.monotonic() + timeout
         self.raise_if_receiver_died()
-        for _ in range(xmit_retry_limit):
+        for _ in range(3):
             logger.debug('Waiting for transmission gate to open.')
             allowed = self._xmit_allowed.wait(timeout=_time_left(deadline))
             self.raise_if_receiver_died()
@@ -395,8 +392,7 @@ class MomongaSessionManager:
                     logger.error('Tried to transmit a packet, but no PANA session was established.')
                     raise MomongaNeedToReopen('No PANA session established. Close Momonga and open it again.')
                 self.skw.sksendto(self._meter_addr, data, deadline=deadline)
-                xmitted = True
-                break
+                return
             except MomongaSkCommandExecutionFailure as e:
                 logger.warning('Failed to transmit a packet: %s', e)
             except MomongaSkCommandCancelled:
@@ -412,9 +408,8 @@ class MomongaSessionManager:
                 logger.debug('Could not transmit a packet within the given time.')
                 raise MomongaXmitTimeout('Could not transmit a packet within %s seconds.' % (timeout))
             time.sleep(min(xmit_retry_interval, _time_left(deadline)))
-        if not xmitted:
-            logger.error('Could not transmit a packet. Close Momonga and open it again.')
-            raise MomongaNeedToReopen('Could not transmit a packet. Close Momonga and open it again.')
+        logger.error('Could not transmit a packet. Close Momonga and open it again.')
+        raise MomongaNeedToReopen('Could not transmit a packet. Close Momonga and open it again.')
 
     def _close_session_gate(self) -> None:
         with self._gate_lock:

@@ -15,6 +15,7 @@ from .momonga_exception import (MomongaError,
                                 MomongaNeedToReopen,
                                 MomongaRuntimeError,
                                 MomongaSkCommandCancelled,
+                                MomongaSkCommandExecutionFailure,
                                 MomongaSkCommandFailedToExecute,
                                 MomongaSkCommandInvalidArgument,
                                 MomongaSkCommandInvalidSyntax,
@@ -85,6 +86,14 @@ _BUF_CLEAR_LIMIT = 10
 # window rather than doubling it again.
 _SCAN_FIRST_DURATION = 6
 _SCAN_WIDEST_DURATION = 8
+
+_FAILURES: dict[int, tuple[type[MomongaSkCommandExecutionFailure], str]] = {
+    4: (MomongaSkCommandUnsupported, 'Unsupported command'),
+    5: (MomongaSkCommandInvalidArgument, 'Invalid argument'),
+    6: (MomongaSkCommandInvalidSyntax, 'Invalid syntax'),
+    9: (MomongaSkCommandSerialInputError, 'Serial input error'),
+    10: (MomongaSkCommandFailedToExecute, 'The specified command was accepted but failed to execute'),
+}
 
 _SECRET_COMMANDS = ('SKSETPWD', 'SKSETRBID')
 
@@ -320,9 +329,7 @@ class MomongaSkWrapper:
         logger.debug('A received packet publisher has been started.')
         my_ser = self._ser  # open() swaps this in, which is how a stale publisher knows
         try:
-            while True:
-                if self._publisher_th_breaker or self._ser is not my_ser:
-                    break
+            while not self._publisher_th_breaker and self._ser is my_ser:
                 line = self._readline()
                 if line == '':
                     continue
@@ -343,10 +350,7 @@ class MomongaSkWrapper:
                    line: str,
                    payload: bytes | None = None,
                    ) -> None:
-        if payload is not None:
-            data_bytes = (line + ' ').encode() + payload
-        else:
-            data_bytes = (line + '\r\n').encode()
+        data_bytes = (line + '\r\n').encode() if payload is None else (line + ' ').encode() + payload
         with _port('could not write to %s' % self.dev):
             self._port_or_raise.write(data_bytes)
             logger.debug('>>> %s', _mask_secrets(str(data_bytes)))
@@ -419,7 +423,7 @@ class MomongaSkWrapper:
                              ) -> list[str]:
         line = ' '.join(command)
 
-        expected = [wait_until] if isinstance(wait_until, str) else wait_until
+        expected = (wait_until,) if isinstance(wait_until, str) else tuple(wait_until)
 
         subscriber_q = self.subscribers['cmd_exec_q']
         while not subscriber_q.empty():
@@ -454,15 +458,9 @@ class MomongaSkWrapper:
 
             if r[:4] == 'FAIL':
                 self._raise_fail_response(_mask_secrets(line), r)
-            else:
-                res.append(r)
-                matched = False
-                for w in expected:
-                    if r.startswith(w):
-                        matched = True
-                        break
-                if matched:
-                    break
+            res.append(r)
+            if r.startswith(expected):
+                break
         return res
 
     def _next_response_line(self,
@@ -515,30 +513,14 @@ class MomongaSkWrapper:
             raise MomongaSkCommandUnknownError(
                 'Unreadable failure response "%s": %s' % (r, command)) from None
 
-        if 1 <= error_code <= 3:
-            raise MomongaSkCommandUnknownError('Unknown error code %s: %s' % (error_code, command))
-        elif error_code == 4:
-            raise MomongaSkCommandUnsupported('Unsupported command: %s' % (command))
-        elif error_code == 5:
-            raise MomongaSkCommandInvalidArgument('Invalid argument: %s' % (command))
-        elif error_code == 6:
-            raise MomongaSkCommandInvalidSyntax('Invalid syntax: %s' % (command))
-        elif 7 <= error_code <= 8:
-            raise MomongaSkCommandUnknownError('Unknown error code %s: %s' % (error_code, command))
-        elif error_code == 9:
-            raise MomongaSkCommandSerialInputError('Serial input error: %s' % (command))
-        elif error_code == 10:
-            raise MomongaSkCommandFailedToExecute(
-                'The specified command was accepted but failed to execute: %s' % (command))
-        else:
-            raise MomongaSkCommandUnknownError('Unknown error code %s: %s' % (error_code, command))
+        error, reason = _FAILURES.get(error_code, (MomongaSkCommandUnknownError, 'Unknown error code %d' % error_code))
+        raise error('%s: %s' % (reason, command))
 
     def skreset(self) -> None:
         self.exec_command(['SKRESET'])
 
     def skinfo(self) -> SkInfoResponse:
-        res = self.exec_command(['SKINFO'])
-        return SkInfoResponse(res)
+        return SkInfoResponse(self.exec_command(['SKINFO']))
 
     def sksreg(self,
                reg: str,
@@ -591,8 +573,7 @@ class MomongaSkWrapper:
     def skll64(self,
                mac_addr: bytes,
                ) -> SkLl64Response:
-        res = self.exec_command(['SKLL64', mac_addr.hex().upper()], 'FE80:')
-        return SkLl64Response(res)
+        return SkLl64Response(self.exec_command(['SKLL64', mac_addr.hex().upper()], 'FE80:'))
 
     def skjoin(self,
                ip6_addr: str,
