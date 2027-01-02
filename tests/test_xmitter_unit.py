@@ -4,6 +4,7 @@ Unit tests for MomongaSessionManager.xmitter().
 Run:
   python -m unittest tests/test_xmitter_unit.py -v
 """
+import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -60,12 +61,11 @@ class TestXmitterGateTimeout(TimeBoxedTestCase):
             with self.assertRaises(MomongaNeedToReopen):
                 sm.xmitter(b'\x00', timeout=300)
 
-    @patch('momonga.momonga_session_manager.time.sleep')
-    def test_gate_opens_after_wait_succeeds(self, _sleep):
+    def test_a_gate_that_opens_while_it_is_waited_for_lets_it_through(self):
         sm = _make_sm()
-        responses = [False] * 5 + [True]
-        with patch.object(sm._xmit_allowed, 'wait', side_effect=responses):
-            sm.xmitter(b'\x00', timeout=300)
+        sm._close_rate_gate()
+        threading.Timer(0.1, sm._open_rate_gate).start()
+        sm.xmitter(b'\x00', timeout=10)
         sm.skw.sksendto.assert_called_once()
 
 

@@ -1,4 +1,3 @@
-from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -72,22 +71,6 @@ class MomongaSkResponseBase:
         raise MomongaKeyError(key)
 
 
-class SkVerResponse(MomongaSkResponseBase):
-    stack_ver: str
-
-    def decode(self) -> None:
-        res_list = self.extract('EVER').split()
-        self.stack_ver = res_list[1]
-
-
-class SkAppVerResponse(MomongaSkResponseBase):
-    app_ver: str
-
-    def decode(self) -> None:
-        res_list = self.extract('EAPPVER').split()
-        self.app_ver = res_list[1]
-
-
 class SkInfoResponse(MomongaSkResponseBase):
     ip6_addr: str
     mac_addr: bytes
@@ -106,30 +89,13 @@ class SkInfoResponse(MomongaSkResponseBase):
 
 class SkScanResponse(MomongaSkResponseBase):
     channel: int
-    channel_page: int
     pan_id: bytes
     mac_addr: bytes
-    lqi: int
-    rssi: float
-    side: int | None
-    pair_id: bytes
-
-    def __init__(self,
-                 res: list[str],
-                 decode_side: Callable[[Callable[[str], str]], int | None],
-                 ) -> None:
-        self.decode_side = decode_side
-        super().__init__(res)
 
     def decode(self) -> None:
         self.channel = int(self.extract('Channel:').split(':')[-1], 16)
-        self.channel_page = int(self.extract('Channel Page:').split(':')[-1], 16)
         self.pan_id = bytes.fromhex(self.extract('Pan ID:').split(':')[-1])
         self.mac_addr = bytes.fromhex(self.extract('Addr:').split(':')[-1])
-        self.lqi = int(self.extract('LQI:').split(':')[-1], 16)
-        self.rssi = 0.275 * self.lqi - 104.27
-        self.side = self.decode_side(self.extract)
-        self.pair_id = bytes.fromhex(self.extract('PairID:').split(':')[-1])
 
 
 class SkLl64Response(MomongaSkResponseBase):

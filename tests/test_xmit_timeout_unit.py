@@ -45,7 +45,7 @@ class TestOneBudgetPerRequest(TimeBoxedTestCase):
             mo.get_instantaneous_power()
         elapsed = time.monotonic() - started
 
-        # unbounded the first gate wait alone is 60 s; per retry it would be 12 s
+        # per retry it would be 12 s
         self.assertLess(elapsed, 3)
 
     def test_what_each_retry_is_handed_is_what_the_last_one_left(self):
@@ -70,31 +70,6 @@ class TestOneBudgetPerRequest(TimeBoxedTestCase):
         self.assertEqual(len(handed), 3)
         for spent_before, left in zip(handed, handed[1:]):
             self.assertLessEqual(left, spent_before - SPENT)
-
-    def test_the_longest_budget_restores_the_full_gate_wait(self):
-        mo, sm = _make_mo(gate_open=False)
-        mo.xmit_timeout = 3600   # the schedule xmitter ran before it had a budget
-        waits = []
-        with patch.object(sm._xmit_allowed, 'wait',
-                          lambda timeout=None: waits.append(timeout) or False):
-            with self.assertRaises(MomongaNeedToReopen):
-                mo.get_instantaneous_power()
-        self.assertEqual(waits[0], 60)  # the whole 60 s, not a slice of a budget
-
-    def test_with_the_longest_budget_a_reopening_gate_repeats_the_schedule(self):
-        mo, sm = _make_mo(gate_open=False)
-        mo.xmit_timeout = 3600
-        waits = []
-
-        def opens_on_the_last_wait(timeout=None):
-            waits.append(timeout)
-            return len(waits) % 60 == 0
-
-        with patch.object(sm._xmit_allowed, 'wait', opens_on_the_last_wait):
-            with self.assertRaises(MomongaNeedToReopen):
-                mo.get_instantaneous_power()
-
-        self.assertEqual(len(waits), 60 * mo.xmit_retries)  # what the budget is for
 
 
 class TestTheLockWaitAndTheCommandWaitShareOneBudget(TimeBoxedTestCase):
@@ -262,8 +237,8 @@ class TestThereIsNoLongerAValueThatMeansNoCeiling(TimeBoxedTestCase):
     really was unbounded, sitting behind the setting that promised to remove
     every bound.
 
-    3600 runs the identical schedule with neither surprise, so nothing was lost
-    by taking the value away.
+    A large number does what None promised, so nothing was lost by taking the
+    value away.
     """
 
     def _momonga(self):
@@ -275,14 +250,6 @@ class TestThereIsNoLongerAValueThatMeansNoCeiling(TimeBoxedTestCase):
 
         with self.assertRaises(momonga.MomongaValueError):
             mo.xmit_timeout = None
-
-    def test_the_refusal_says_what_to_write_instead(self):
-        mo = self._momonga()
-
-        with self.assertRaises(momonga.MomongaValueError) as caught:
-            mo.xmit_timeout = None
-
-        self.assertIn('3600', str(caught.exception))
 
     def test_a_negative_budget_is_refused_too(self):
         mo = self._momonga()

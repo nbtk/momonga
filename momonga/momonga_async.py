@@ -126,9 +126,9 @@ class AsyncMomonga:
         """Seconds one request may spend waiting to transmit.
 
         The time the module takes to accept the packet counts too, so zero sends
-        nothing and fails every request. The longest wait the gate itself will run
-        is 3600. Exceeding it raises MomongaXmitTimeout, which reopen_delays
-        covers. The allowance is for the whole request, not for each retry.
+        nothing and fails every request. Exceeding it raises MomongaXmitTimeout,
+        which reopen_delays covers. The allowance is for the whole request, not
+        for each retry.
         """
         return self._sync.xmit_timeout
 

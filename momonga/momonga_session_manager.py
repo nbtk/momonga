@@ -1,11 +1,9 @@
-import builtins
 import logging
 import threading
 import queue
 import time
 
 from collections.abc import Callable
-from types import TracebackType
 from typing import Any, Self
 
 from .momonga_exception import (MomongaNeedToReopen,
@@ -48,13 +46,9 @@ _SKTERM_LIMIT = 30
 
 _RECEIVER_JOIN_LIMIT = 30
 
-_GATE_WAIT_TIMEOUT = 60
-_GATE_WAIT_RETRY_LIMIT = 60
-GATE_WAIT_LIMIT = _GATE_WAIT_TIMEOUT * _GATE_WAIT_RETRY_LIMIT
 
-
-def _capped_wait(deadline: float, cap: int | float) -> int | float:
-    return min(cap, max(0.0, deadline - time.monotonic()))
+def _time_left(deadline: float) -> float:
+    return max(0.0, deadline - time.monotonic())
 
 
 def _deadline_passed(deadline: float) -> bool:
@@ -92,7 +86,6 @@ class MomongaSessionManager:
         self.skw = MomongaSkWrapper(dev, baudrate)
 
         # the following values will be set by open() with skscan().
-        self._smart_meter_mac: bytes | None = None
         self.smart_meter_addr: str | None = None
         self.channel: int | None = None
         self.pan_id: bytes | None = None
@@ -119,15 +112,6 @@ class MomongaSessionManager:
         self._pkt_sbsc_q: queue.Queue[Any] = queue.Queue()
         self.recv_q: queue.Queue[Any] = queue.Queue()
         self.notif_q: queue.Queue[Any] = queue.Queue()
-
-    def __enter__(self) -> Self:
-        return self.open()
-
-    def __exit__(self,
-                 type: builtins.type[BaseException] | None,
-                 value: BaseException | None,
-                 traceback: TracebackType | None) -> None:
-        self.close()
 
     @property
     def _meter_addr(self) -> str:
@@ -166,7 +150,6 @@ class MomongaSessionManager:
             except MomongaSkScanFailure as e:
                 logger.error('Gave up looking for a PAN. Check the device location and Route-B ID. Then try again.')
                 raise MomongaSkScanFailure('Gave up looking for a PAN. Check the device location and Route-B ID. Then try again.') from e
-            self._smart_meter_mac = scan_res.mac_addr
             self.channel = scan_res.channel
             self.pan_id = scan_res.pan_id
             self.smart_meter_addr = self.skw.skll64(scan_res.mac_addr).ip6_addr
@@ -393,32 +376,19 @@ class MomongaSessionManager:
                 data: bytes,
                 timeout: int | float,
                 ) -> None:
-        xmit_retry_limit      = 3
-        gate_wait_retry_limit = _GATE_WAIT_RETRY_LIMIT
-        gate_wait_timeout     = _GATE_WAIT_TIMEOUT
-        xmit_retry_interval   = 3
+        xmit_retry_limit = 3
+        xmit_retry_interval = 3
         xmitted = False
         deadline = time.monotonic() + timeout
         self.raise_if_receiver_died()
         for _ in range(xmit_retry_limit):
             logger.debug('Waiting for transmission gate to open.')
-            allowed = False
-            for r in range(gate_wait_retry_limit):
-                allowed = self._xmit_allowed.wait(timeout=_capped_wait(deadline, gate_wait_timeout))
-                if allowed:
-                    break
-                self.raise_if_receiver_died()
-                if _deadline_passed(deadline):
-                    logger.debug('The transmission gate did not open within the given time.')
-                    raise MomongaXmitTimeout('The transmission gate did not open within %s seconds.' % (timeout))
-                logger.warning('Transmission gate is still closed. (%d/%d)', r + 1, gate_wait_retry_limit)
-
+            allowed = self._xmit_allowed.wait(timeout=_time_left(deadline))
+            self.raise_if_receiver_died()
             if not allowed:
-                logger.error('Transmission rights could not be acquired. Close Momonga and open it again.')
-                raise MomongaNeedToReopen('Transmission rights could not be acquired. Close Momonga and open it again.')
-            else:
-                logger.debug('Transmission gate is open.')
-                self.raise_if_receiver_died()
+                logger.debug('The transmission gate did not open within the given time.')
+                raise MomongaXmitTimeout('The transmission gate did not open within %s seconds.' % (timeout))
+            logger.debug('Transmission gate is open.')
 
             try:
                 if not self.session_established:
@@ -441,7 +411,7 @@ class MomongaSessionManager:
             if _deadline_passed(deadline):
                 logger.debug('Could not transmit a packet within the given time.')
                 raise MomongaXmitTimeout('Could not transmit a packet within %s seconds.' % (timeout))
-            time.sleep(_capped_wait(deadline, xmit_retry_interval))
+            time.sleep(min(xmit_retry_interval, _time_left(deadline)))
         if not xmitted:
             logger.error('Could not transmit a packet. Close Momonga and open it again.')
             raise MomongaNeedToReopen('Could not transmit a packet. Close Momonga and open it again.')

@@ -154,17 +154,6 @@ class TestTheBuildersRefuseWhatTheMeterCannotTake(TimeBoxedTestCase):
                 with self.assertRaises(MomongaValueError):
                     build(when, 0)
 
-    def test_a_year_the_two_byte_field_cannot_hold(self):
-        from momonga.momonga_echonet_data import EchonetDataBuilder
-        with patch('momonga.momonga_echonet_data.datetime') as dt:
-            dt.timedelta = datetime.timedelta
-            impossible = MagicMock(year=10000, month=1, day=1, hour=0, minute=0)
-            for build in (EchonetDataBuilder.build_edata_to_set_time_for_historical_data_2,
-                          EchonetDataBuilder.build_edata_to_set_time_for_historical_data_3):
-                with self.subTest(build=build.__name__):
-                    with self.assertRaises(MomongaValueError):
-                        build(impossible, 1)
-
     def test_the_half_hour_is_snapped_for_series_two_only(self):
         from momonga.momonga_echonet_data import EchonetDataBuilder
         at_47 = datetime.datetime(2026, 8, 23, 12, 47)

@@ -107,10 +107,7 @@ class TestAnAnswerThatCouldNotBeUsed(_AModuleThatReportsItsSends):
     def test_the_reason_is_told(self):
         whole = _reply(b'\x00\x01').data
         for changes, reason in (({'data': whole + b'\x00'}, 'wrong length'),
-                                ({'data': whole[:2] + b'\x77\x77' + whole[4:]}, 'transaction'),
-                                ({'dst_port': 716}, 'port 716'),
-                                ({'side': 1}, 'HAN'),
-                                ({'src_addr': 'FE80::2'}, 'smart meter')):
+                                ({'data': whole[:2] + b'\x77\x77' + whole[4:]}, 'transaction')):
             with self.subTest(reason=reason):
                 self.assertIn(reason, self._given_up_on(**changes))
 

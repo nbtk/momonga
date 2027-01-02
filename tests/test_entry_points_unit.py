@@ -51,26 +51,6 @@ class TestTheContextManagersOpenAndClose(TimeBoxedTestCase):
 
         closed.assert_called_once_with()
 
-    def test_the_session_manager_opens_and_closes(self):
-        sm = MomongaSessionManager('', '', '/dev/ttyUSB0')
-        with patch.object(MomongaSessionManager, 'open', return_value=sm) as opened, \
-             patch.object(MomongaSessionManager, 'close') as closed:
-            with sm as entered:
-                self.assertIs(entered, sm)
-
-        opened.assert_called_once_with()
-        closed.assert_called_once_with()
-
-    def test_the_wrapper_opens_and_closes(self):
-        skw = MomongaSkWrapper('/dev/ttyUSB0', 115200)
-        with patch.object(MomongaSkWrapper, 'open', return_value=skw) as opened, \
-             patch.object(MomongaSkWrapper, 'close') as closed:
-            with skw as entered:
-                self.assertIs(entered, skw)
-
-        opened.assert_called_once_with()
-        closed.assert_called_once_with()
-
     def test_the_wrapper_reports_the_device_it_detected(self):
         skw = MomongaSkWrapper('/dev/ttyUSB0', 115200)
 
@@ -145,13 +125,6 @@ class TestTheOneTimeAsciiSetup(TimeBoxedTestCase):
 
         with self.assertRaises(MomongaError):
             skw._exec_ropt()
-
-    def test_wopt_refuses_an_option_the_module_has_no_use_for(self):
-        skw = MomongaSkWrapper('/dev/ttyUSB0', 115200)
-        skw._ser = MagicMock()
-
-        with self.assertRaises(MomongaError):
-            skw._exec_wopt(99)
 
     def test_wopt_stops_when_the_module_stops_answering(self):
         skw = MomongaSkWrapper('/dev/ttyUSB0', 115200)

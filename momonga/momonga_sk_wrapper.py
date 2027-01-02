@@ -1,4 +1,3 @@
-import builtins
 import logging
 import threading
 import queue
@@ -25,15 +24,12 @@ from .momonga_exception import (MomongaError,
                                 MomongaSkJoinFailure,
                                 MomongaSkResponseNotExpected,
                                 MomongaSkScanFailure,
-                                MomongaTimeoutError,
-                                MomongaValueError)
+                                MomongaTimeoutError)
 from .momonga_device import (BP35A1Strategy,
                              BP35C2Strategy,
                              DeviceStrategy,
                              DeviceType)
-from .momonga_response import (SkVerResponse,
-                               SkAppVerResponse,
-                               SkInfoResponse,
+from .momonga_response import (SkInfoResponse,
                                SkScanResponse,
                                SkLl64Response)
 from .momonga_echonet_enum import ECHONET_LITE_PORT
@@ -163,15 +159,6 @@ class MomongaSkWrapper:
     def device_type(self) -> DeviceType:
         return self.device_strategy.device_type
 
-    def __enter__(self) -> Self:
-        return self.open()
-
-    def __exit__(self,
-                 type: builtins.type[BaseException] | None,
-                 value: BaseException | None,
-                 traceback: TracebackType | None) -> None:
-        self.close()
-
     @property
     def _port_or_raise(self) -> serial.SerialBase:
         if self._ser is None:
@@ -291,12 +278,6 @@ class MomongaSkWrapper:
     def _exec_wopt(self,
                    opt: int,
                    ) -> None:  # do not call this after open().
-        supported_opts = (0,  # binary mode
-                          1,  # hex ascii mode
-                          )
-        if opt not in supported_opts:
-            raise MomongaValueError('The WOPT command does not support the given option: %02d' % opt)
-
         with _port('could not send WOPT'):
             self._port_or_raise.write(('WOPT %02d\r' % opt).encode())
             self._port_or_raise.flush()
@@ -552,14 +533,6 @@ class MomongaSkWrapper:
         else:
             raise MomongaSkCommandUnknownError('Unknown error code %s: %s' % (error_code, command))
 
-    def skver(self) -> SkVerResponse:
-        res = self.exec_command(['SKVER'])
-        return SkVerResponse(res)
-
-    def skappver(self) -> SkAppVerResponse:
-        res = self.exec_command(['SKAPPVER'])
-        return SkAppVerResponse(res)
-
     def skreset(self) -> None:
         self.exec_command(['SKRESET'])
 
@@ -602,7 +575,7 @@ class MomongaSkWrapper:
             # estimated execution time: 0.0096s*(2^(DURATION=8)+1)*28 = 69.1s
             if 'EPANDESC' in res:
                 try:
-                    return SkScanResponse(res, self.device_strategy.decode_scan_side)
+                    return SkScanResponse(res)
                 except MomongaSkResponseNotExpected as err:
                     unreadable = err
                     logger.warning('A PAN was announced but its description '

@@ -124,21 +124,6 @@ class TestSomethingElseOnTheQueueIsNotAReply(_AModuleThatReportsItsSends):
 
         self.assertEqual(self.mo.get_instantaneous_power(), POWER)
 
-    def test_a_udp_frame_on_another_port_is_passed_over(self):
-        stray = SkParsedRxUdp(src_addr='FE80::1', dst_addr='', src_port=0x0E1B,
-                              dst_port=0x0E1B, src_mac=b'', side=0, sec=2, data=b'')
-        self.script = [[stray, 'reply']]
-
-        self.assertEqual(self.mo.get_instantaneous_power(), POWER)
-
-    def test_a_udp_frame_from_the_other_side_is_passed_over(self):
-        stray = SkParsedRxUdp(src_addr='FE80::1', dst_addr='', src_port=ECHONET_LITE_PORT,
-                              dst_port=ECHONET_LITE_PORT, src_mac=b'', side=1, sec=2,
-                              data=b'')
-        self.script = [[stray, 'reply']]
-
-        self.assertEqual(self.mo.get_instantaneous_power(), POWER)
-
 
 if __name__ == '__main__':
     unittest.main()

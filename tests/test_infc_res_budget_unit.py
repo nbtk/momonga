@@ -93,8 +93,7 @@ class TestXmitterBudget(TimeBoxedTestCase):
         sm = _make_sm()
         sm._xmit_allowed.clear()
         with patch.object(sm._xmit_allowed, 'wait', return_value=False) as wait:
-            # the mocked wait consumes no time, so the budget never actually runs out
-            with self.assertRaises(MomongaNeedToReopen):
+            with self.assertRaises(MomongaXmitTimeout):
                 sm.xmitter(b'\x00', timeout=5)
         self.assertLessEqual(wait.call_args_list[0].kwargs['timeout'], 5)
 
@@ -106,16 +105,6 @@ class TestXmitterBudget(TimeBoxedTestCase):
             with self.assertRaises(MomongaXmitTimeout):
                 sm.xmitter(b'\x00', timeout=0)
         self.assertEqual(wait.call_count, 1)
-
-    @patch('momonga.momonga_session_manager.time.sleep')
-    def test_the_gate_is_waited_for_an_hour_at_most(self, _sleep):
-        sm = _make_sm()
-        sm._xmit_allowed.clear()
-        with patch.object(sm._xmit_allowed, 'wait', return_value=False) as wait:
-            with self.assertRaises(MomongaNeedToReopen):
-                sm.xmitter(b'\x00', timeout=7200)
-        self.assertEqual(wait.call_args_list[0].kwargs['timeout'], 60)
-        self.assertEqual(wait.call_count, 60)
 
     @patch('momonga.momonga_session_manager.time.sleep')
     def test_send_retries_stop_once_the_budget_is_spent(self, _sleep):
@@ -201,16 +190,6 @@ class TestASpentBudgetIsNotReportedAsALostSession(TimeBoxedTestCase):
                 with self.assertRaises(MomongaXmitTimeout):
                     sm.xmitter(b'\x00', timeout=0)
         self.assertEqual(logs.at('ERROR'), [])
-
-    @patch('momonga.momonga_session_manager.time.sleep')
-    def test_a_gate_that_never_opens_still_advises_reopening(self, _sleep):
-        sm = _make_sm()
-        sm._xmit_allowed.clear()
-        with _CaptureLogs() as logs:
-            with patch.object(sm._xmit_allowed, 'wait', return_value=False):
-                with self.assertRaises(MomongaNeedToReopen):
-                    sm.xmitter(b'\x00', timeout=300)
-        self.assertEqual(len(logs.at('ERROR')), 1)
 
     def test_an_undeliverable_infc_res_stays_a_warning(self):
         mo = Momonga('', '', '/dev/ttyUSB0')

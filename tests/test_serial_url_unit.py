@@ -10,6 +10,7 @@ do what the wrapper asks of a port.
 Run:
   python -m unittest tests/test_serial_url_unit.py -v
 """
+import contextlib
 import os
 import queue
 import socket
@@ -82,7 +83,7 @@ class TestOpeningByUrlAndByPath(TimeBoxedTestCase):
     def test_a_socket_url_reaches_the_module(self):
         url, connection = self._tcp_module()
 
-        with MomongaSkWrapper(url) as skw:
+        with contextlib.closing(MomongaSkWrapper(url).open()) as skw:
             self.assertEqual(skw.device_type, DeviceType.BP35C2)
             self._assert_a_frame_arrives(skw, connection().sendall)
 
@@ -98,21 +99,21 @@ class TestOpeningByUrlAndByPath(TimeBoxedTestCase):
         self.addCleanup(module.join, 5)
         self.addCleanup(os.close, device_end)
 
-        with MomongaSkWrapper(os.ttyname(device_end)) as skw:
+        with contextlib.closing(MomongaSkWrapper(os.ttyname(device_end)).open()) as skw:
             self.assertEqual(skw.device_type, DeviceType.BP35C2)
             self._assert_a_frame_arrives(skw, lambda data: os.write(module_end, data))
 
     def test_a_connection_that_drops_asks_for_a_reopen(self):
         url, connection = self._tcp_module()
 
-        with MomongaSkWrapper(url) as skw:
+        with contextlib.closing(MomongaSkWrapper(url).open()) as skw:
             lines = queue.Queue()
             skw.subscribers['test'] = lines
             connection().shutdown(socket.SHUT_RDWR)
             self.assertIs(lines.get(timeout=5), PUBLISHER_STOPPED)
 
             with self.assertRaises(MomongaNeedToReopen):
-                skw.skver()
+                skw.skinfo()
 
 
 class TestAUrlThatCannotBeOpened(TimeBoxedTestCase):

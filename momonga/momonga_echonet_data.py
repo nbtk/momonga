@@ -486,9 +486,6 @@ class EchonetDataBuilder:
         if num_of_data_points < 1 or num_of_data_points > 12:
             raise MomongaValueError('The parameter "num_of_data_points" must be between 1 and 12.')
 
-        if timestamp.year < 1 or timestamp.year > 9999:
-            raise MomongaValueError('The year specified by the parameter "timestamp" must be between 1 and 9999.')
-
         timestamp = _as_the_meter_has_it(timestamp)
         year = timestamp.year.to_bytes(2, 'big')
         month = timestamp.month.to_bytes(1, 'big')
@@ -506,9 +503,6 @@ class EchonetDataBuilder:
                                                       ) -> bytes:
         if num_of_data_points < 1 or num_of_data_points > 10:
             raise MomongaValueError('The parameter "num_of_data_points" must be between 1 and 10.')
-
-        if timestamp.year < 1 or timestamp.year > 9999:
-            raise MomongaValueError('The year specified by the parameter "timestamp" must be between 1 and 9999.')
 
         timestamp = _as_the_meter_has_it(timestamp)
         year = timestamp.year.to_bytes(2, 'big')

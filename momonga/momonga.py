@@ -18,7 +18,7 @@ from .momonga_echonet_data import (EchonetProperty,
                                    ENERGY_PARSERS,
                                    now_in_japan)
 from .momonga_echonet_enum import (EchonetServiceCode, EchonetPropertyCode,
-                                   ECHONET_LITE_EHD, ECHONET_LITE_PORT,
+                                   ECHONET_LITE_EHD,
                                    ECHONET_EHD_SLICE, ECHONET_TID_SLICE,
                                    ECHONET_SEOJ_SLICE, ECHONET_DEOJ_SLICE,
                                    ECHONET_ESV_OFFSET, ECHONET_OPC_OFFSET,
@@ -31,7 +31,7 @@ from .momonga_exception import (MomongaError,
                                 MomongaValueError,
                                 MomongaRuntimeError)
 from .momonga_response import SkEventNum, SkTxResult, SkParsedEvent, SkParsedRxUdp
-from .momonga_session_manager import (GATE_WAIT_LIMIT, require_count,
+from .momonga_session_manager import (require_count,
                                       MomongaSessionManager,
                                       SESSION_ENDED)
 
@@ -202,19 +202,16 @@ class Momonga:
         """Seconds one request may spend waiting to transmit.
 
         The time the module takes to accept the packet counts too, so zero
-        sends nothing and fails every request. The longest wait the gate itself will
-        run is 3600. Exceeding it raises MomongaXmitTimeout, which
-        reopen_delays covers. The allowance is for the whole request, not
-        for each retry.
+        sends nothing and fails every request. Exceeding it raises
+        MomongaXmitTimeout, which reopen_delays covers. The allowance is for
+        the whole request, not for each retry.
         """
         return self._xmit_timeout
 
     @xmit_timeout.setter
     def xmit_timeout(self, value: int | float) -> None:
         if value is None:  # pyright: ignore[reportUnnecessaryComparison]
-            raise MomongaValueError('xmit_timeout must be a number of seconds.'
-                                    ' Use %s for the longest wait the gate will run.'
-                                    % GATE_WAIT_LIMIT)
+            raise MomongaValueError('xmit_timeout must be a number of seconds.')
         if value < 0:
             raise MomongaValueError('xmit_timeout must not be negative, not %s' % value)
         self._xmit_timeout = value
@@ -824,7 +821,6 @@ class Momonga:
                 elif isinstance(res, SkParsedRxUdp):
                     answered = tids.get(res.data[ECHONET_TID_SLICE], tid)
                     try:
-                        self._raise_if_from_elsewhere(res, session_manager.smart_meter_addr)
                         res_properties = self._extract_response_payload(res.data, answered, req_properties)
                     except MomongaResponseNotExpected as e:
                         logger.warning('Ignoring a packet that does not answer the request. %s', e)
@@ -840,15 +836,6 @@ class Momonga:
                                   ' Close Momonga and open it again.%s'
                                   % (tid, '' if ignored is None else
                                      ' The last packet that came was ignored: %s' % ignored)) from ignored
-
-    @staticmethod
-    def _raise_if_from_elsewhere(res: SkParsedRxUdp, smart_meter_addr: str | None) -> None:
-        if res.dst_port != ECHONET_LITE_PORT:  # the source port is not specified
-            raise MomongaResponseNotExpected('It was sent to port %d.' % res.dst_port)
-        if res.side:
-            raise MomongaResponseNotExpected('It came in on the HAN side.')
-        if res.src_addr != smart_meter_addr:
-            raise MomongaResponseNotExpected('It did not come from the smart meter.')
 
     def _session_in_use(self) -> MomongaSessionManager | None:
         """The session a request is about to go through, if there is one.
