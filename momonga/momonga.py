@@ -16,6 +16,7 @@ from .momonga_echonet_data import (EchonetProperty,
                                    EchonetDataBuilder,
                                    PARSER_MAP,
                                    ENERGY_PARSERS,
+                                   named,
                                    now_in_japan)
 from .momonga_echonet_enum import (EchonetServiceCode, EchonetPropertyCode,
                                    ECHONET_LITE_EHD,
@@ -31,9 +32,7 @@ from .momonga_exception import (MomongaError,
                                 MomongaValueError,
                                 MomongaRuntimeError)
 from .momonga_response import SkEventNum, SkTxResult, SkParsedEvent, SkParsedRxUdp
-from .momonga_session_manager import (require_count,
-                                      MomongaSessionManager,
-                                      SESSION_ENDED)
+from .momonga_session_manager import MomongaSessionManager, SESSION_ENDED, require_count
 
 _Parsed = TypeVar('_Parsed')
 
@@ -459,15 +458,17 @@ class Momonga:
                                             ' was being opened.') from cause
 
     @staticmethod
-    def _property_block_is_complete(data: bytes, opc: int) -> bool:
+    def _properties_in(data: bytes) -> list[tuple[int, bytes]] | None:
+        """Each EPC of a frame with its EDT, or None unless it holds just as many as it counts."""
+        found: list[tuple[int, bytes]] = []
         cur = 12
-        for _ in range(opc):
+        for _ in range(data[ECHONET_OPC_OFFSET]):
             if cur + 2 > len(data):
-                return False
-            cur += 2 + data[cur + 1]
-            if cur > len(data):
-                return False
-        return cur == len(data)  # a frame with more in it than it counts is to be discarded
+                return None
+            epc, pdc = data[cur:cur + 2]
+            found.append((epc, data[cur + 2:cur + 2 + pdc]))
+            cur += 2 + pdc
+        return found if cur == len(data) else None
 
     @staticmethod
     def _remaining(deadline: int | float | None) -> float | None:
@@ -532,32 +533,14 @@ class Momonga:
         if len(data) < 12:
             logger.warning('Received a malformed notification frame (too short: %d bytes). Discarding.', len(data))
             return None
-        esv = data[ECHONET_ESV_OFFSET]
-        opc = data[ECHONET_OPC_OFFSET]
-
-        if not self._property_block_is_complete(data, opc):
-            logger.warning('Received a notification frame of the wrong length (%d bytes for OPC %d). Discarding.', len(data), opc)
+        received = self._properties_in(data)
+        if received is None:
+            logger.warning('Received a notification frame of the wrong length (%d bytes for OPC %d). Discarding.',
+                           len(data), data[ECHONET_OPC_OFFSET])
             return None
-
-        properties: dict[EchonetPropertyCode | int, Any] = {}
-        cur = 12
-        for _ in range(opc):
-            try:
-                epc = EchonetPropertyCode(data[cur])
-            except ValueError:
-                epc = data[cur]
-            cur += 1
-            pdc = data[cur]
-            cur += 1
-            edt = data[cur:cur + pdc] if pdc > 0 else None
-            cur += pdc
-
-            if edt is not None:
-                properties[epc] = self._parse_or_keep_raw(epc, edt)
-            else:
-                properties[epc] = None
-
-        return {'esv': EchonetServiceCode(esv), 'properties': properties}
+        return {'esv': EchonetServiceCode(data[ECHONET_ESV_OFFSET]),
+                'properties': {named(epc): self._parse_or_keep_raw(epc, edt) if edt else None
+                               for epc, edt in received}}
 
     @staticmethod
     def _parse_or_wrap(epc: EchonetPropertyCode | int,
@@ -583,13 +566,10 @@ class Momonga:
                 % (epc, 'no' if edt is None else len(edt), type(e).__name__, e)) from e
 
     def _parse_or_keep_raw(self, epc: EchonetPropertyCode | int, edt: bytes) -> Any:
-        parser = PARSER_MAP.get(epc)
-        if parser is None:
+        if epc not in PARSER_MAP:
             return edt
         try:
-            if parser in ENERGY_PARSERS:
-                return parser(edt, self.energy_unit, self.energy_coefficient)
-            return parser(edt)
+            return PARSER_MAP[epc](edt, *self._scale_for(epc))
         except Exception as e:
             logger.warning('Could not read EPC %02X out of a notification (%d bytes). '
                            'Keeping the raw value. %s: %s', epc, len(edt), type(e).__name__, e)
@@ -600,22 +580,12 @@ class Momonga:
                        session_manager: MomongaSessionManager,
                        timeout: int | float = _INFC_RES_XMIT_LIMIT,
                        ) -> None:
-        if (len(infc_data) < 12
-                or not self._property_block_is_complete(infc_data, infc_data[ECHONET_OPC_OFFSET])):
+        received = self._properties_in(infc_data) if len(infc_data) >= 12 else None
+        if received is None:
             logger.warning('Received an INFC that cannot be answered (%d bytes).', len(infc_data))
             return
-        header = self._build_request_header(int.from_bytes(infc_data[ECHONET_TID_SLICE], 'big'),
-                                            EchonetServiceCode.infc_res)
-        opc = infc_data[ECHONET_OPC_OFFSET]
-        props = b''
-        cur = 12
-        for _ in range(opc):
-            props += infc_data[cur:cur + 1]  # EPC
-            cur += 1
-            pdc = infc_data[cur]
-            cur += 1 + pdc
-            props += b'\x00'               # PDC = 0, no EDT in response
-        payload = header + opc.to_bytes(1, 'big') + props
+        payload = self._build_payload(int.from_bytes(infc_data[ECHONET_TID_SLICE], 'big'), EchonetServiceCode.infc_res,
+                                      [EchonetProperty(epc) for epc, _ in received])
         try:
             session_manager.xmitter(payload, timeout=timeout)
         except Exception:
@@ -626,59 +596,15 @@ class Momonga:
         return self._transaction_id
 
     @staticmethod
-    def _build_request_header(tid: int, esv: EchonetServiceCode) -> bytes:
-        return (ECHONET_LITE_EHD
-                + tid.to_bytes(4, 'big')[-2:]
-                + CONTROLLER_EOJ
-                + SMART_METER_EOJ
-                + esv.to_bytes(1, 'big'))
-
-    @staticmethod
-    def _tid_bytes(tid: int) -> bytes:
-        return tid.to_bytes(4, 'big')[-2:]
-
-    def _build_payload(self,
-                       tid: int,
+    def _build_payload(tid: int,
                        esv: EchonetServiceCode,
                        properties: list[EchonetPropertyWithData] | list[EchonetProperty],
                        ) -> bytes:
-        if esv == EchonetServiceCode.set_c:
-            with_data = [p for p in properties if isinstance(p, EchonetPropertyWithData)]
-            return self._build_request_payload_with_data(tid, esv, with_data)
-        if esv == EchonetServiceCode.get:
-            plain = [EchonetProperty(p.epc) for p in properties]
-            return self._build_request_payload(tid, esv, plain)
-        raise MomongaRuntimeError('Unsupported service code.')
-
-    def _build_request_payload_with_data(self,
-                                         tid: int,
-                                         esv: EchonetServiceCode,
-                                         properties_with_data: list[EchonetPropertyWithData],
-                                         ) -> bytes:
-        header = self._build_request_header(tid, esv)
-        opc = len(properties_with_data).to_bytes(1, 'big')
-        payload = header + opc
-        for pd in properties_with_data:
-            edt = pd.edt if pd.edt is not None else b''
-            payload += (pd.epc.to_bytes(1, 'big')
-                        + len(edt).to_bytes(1, 'big')
-                        + edt)
-
-        return payload
-
-    def _build_request_payload(self,
-                               tid: int,
-                               esv: EchonetServiceCode,
-                               properties: list[EchonetProperty],
-                               ) -> bytes:
-        header = self._build_request_header(tid, esv)
-        opc = len(properties).to_bytes(1, 'big')
-        payload = header + opc
+        payload = (ECHONET_LITE_EHD + tid.to_bytes(2, 'big') + CONTROLLER_EOJ + SMART_METER_EOJ
+                   + bytes([esv, len(properties)]))
         for p in properties:
-            epc = p.epc.to_bytes(1, 'big')
-            pdc = b'\x00'
-            payload += epc + pdc
-
+            edt = (p.edt or b'') if isinstance(p, EchonetPropertyWithData) else b''
+            payload += bytes([p.epc, len(edt)]) + edt
         return payload
 
     @staticmethod
@@ -689,19 +615,16 @@ class Momonga:
         if len(data) < 12:
             raise MomongaResponseNotExpected('The response is too short: %d bytes.' % len(data))
 
-        ehd = data[ECHONET_EHD_SLICE]
-        if ehd != ECHONET_LITE_EHD:
+        if data[ECHONET_EHD_SLICE] != ECHONET_LITE_EHD:
             raise MomongaResponseNotExpected('The data format is not ECHONET Lite EDATA format 1.')
 
-        if data[ECHONET_TID_SLICE] != tid.to_bytes(4, 'big')[-2:]:
+        if data[ECHONET_TID_SLICE] != tid.to_bytes(2, 'big'):
             raise MomongaResponseNotExpected('The transaction ID does not match.')
 
-        seoj = data[ECHONET_SEOJ_SLICE]
-        if seoj != SMART_METER_EOJ:
+        if data[ECHONET_SEOJ_SLICE] != SMART_METER_EOJ:
             raise MomongaResponseNotExpected('The source is not a smart meter.')
 
-        deoj = data[ECHONET_DEOJ_SLICE]
-        if deoj != CONTROLLER_EOJ:
+        if data[ECHONET_DEOJ_SLICE] != CONTROLLER_EOJ:
             raise MomongaResponseNotExpected('The destination is not a controller.')
 
         esv = data[ECHONET_ESV_OFFSET]
@@ -714,34 +637,13 @@ class Momonga:
             raise MomongaResponseNotExpected(
                 'Unexpected packet format. OPC was expected to be %s but %d was set.' % (req_opc, opc))
 
-        if not Momonga._property_block_is_complete(data, opc):
+        received = Momonga._properties_in(data)
+        if received is None:
             raise MomongaResponseNotExpected('The response has the wrong length: %d bytes for OPC %d.' % (len(data), opc))
-
-        properties: list[EchonetPropertyWithData] = []
-        cur = 12
-        for rp in req_properties:
-            raw = data[cur]
-            try:
-                epc: EchonetPropertyCode | int = EchonetPropertyCode(raw)
-            except ValueError:
-                epc = raw
-
-            if epc != rp.epc:
-                raise MomongaResponseNotExpected('The property code does not match. EPC: %X' % rp.epc)
-
-            cur += 1
-            pdc = data[cur]
-            cur += 1
-            if pdc == 0:
-                edt = None
-            else:
-                edt_from = cur
-                cur += pdc
-                edt = data[edt_from:cur]
-
-            properties.append(EchonetPropertyWithData(epc, edt))
-
-        return properties
+        for asked, (epc, _) in zip([p.epc for p in req_properties], received, strict=True):
+            if epc != asked:
+                raise MomongaResponseNotExpected('The property code does not match. EPC: %X' % asked)
+        return [EchonetPropertyWithData(named(epc), edt or None) for epc, edt in received]
 
     def _request(self,
                  esv: EchonetServiceCode,
@@ -777,7 +679,7 @@ class Momonga:
             # did not go out - an acknowledgement can be what was lost - and the
             # specification does not let it be sent again under the same id
             tid = self._get_transaction_id()
-            tids[self._tid_bytes(tid)] = tid
+            tids[tid.to_bytes(2, 'big')] = tid
             tx_payload = self._build_payload(tid, esv, req_properties)
             xmit_started = time.monotonic()
             try:
@@ -798,26 +700,11 @@ class Momonga:
                                               ' Close Momonga and open it again.')
 
                 if isinstance(res, SkParsedEvent):
-                    if res.num == SkEventNum.tx_done:
-                        param = res.param
-                        if param == SkTxResult.success:
-                            logger.info('Successfully transmitted a request packet for transaction id "%04X".', tid)
-                            continue
-                        elif param == SkTxResult.failure:
-                            logger.info('Retransmitting the request packet for transaction id "%04X".', tid)
-                            time.sleep(self.internal_xmit_interval)
-                            break  # to rexmit the request.
-                        elif param == SkTxResult.neighbor_solicitation:
-                            logger.info('Transmitting neighbor solicitation packets.')
-                            continue
-                        else:
-                            logger.debug('A message for event 21 with an unknown parameter "%s" will be ignored.', param)
-                            continue
-                    elif res.num == SkEventNum.neighbor_discovery:
-                        logger.info('Received a neighbor advertisement packet.')
-                        continue
-                    else:
-                        continue
+                    if res.num == SkEventNum.tx_done and res.param == SkTxResult.failure:
+                        logger.info('Retransmitting the request packet for transaction id "%04X".', tid)
+                        time.sleep(self.internal_xmit_interval)
+                        break  # to rexmit the request.
+                    logger.debug('The module reported %s for transaction id "%04X".', res, tid)
                 elif isinstance(res, SkParsedRxUdp):
                     answered = tids.get(res.data[ECHONET_TID_SLICE], tid)
                     try:
@@ -829,8 +716,6 @@ class Momonga:
 
                     logger.info('Successfully received a response packet for transaction id "%04X".', answered)
                     return res_properties
-                else:
-                    continue
         logger.error('Gave up obtaining a response for transaction id "%04X". Close Momonga and open it again.', tid)
         raise MomongaNeedToReopen('Gave up obtaining a response for transaction id "%04X".'
                                   ' Close Momonga and open it again.%s'
@@ -932,6 +817,16 @@ class Momonga:
                         ) -> list[EchonetPropertyWithData]:
         return self._request_with_recovery(EchonetServiceCode.get, properties)
 
+    @property
+    def _energy_scale(self) -> tuple[int | float, int]:
+        return self.energy_unit, self.energy_coefficient
+
+    def _scale_for(self, epc: EchonetPropertyCode | int) -> tuple[int | float, ...]:
+        return self._energy_scale if PARSER_MAP[epc] in ENERGY_PARSERS else ()
+
+    def _read(self, epc: EchonetPropertyCode, parser: Callable[..., _Parsed], *args: Any) -> _Parsed:
+        return self._parse_or_wrap(epc, self._request_to_get([EchonetProperty(epc)])[0].edt, parser, *args)
+
     @staticmethod
     def _check_history(epc: EchonetPropertyCode | int, edt: bytes | None, asked: bytes) -> None:
         """Refuse a history of some other day or time than the one asked for.
@@ -950,41 +845,27 @@ class Momonga:
 
         None when it will not say.
         """
-        req = EchonetProperty(EchonetPropertyCode.operation_status)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_operation_status)
+        return self._read(EchonetPropertyCode.operation_status, EchonetDataParser.parse_operation_status)
 
     def get_installation_location(self) -> str:
         """Where the meter says it is installed."""
-        req = EchonetProperty(EchonetPropertyCode.installation_location)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_installation_location)
+        return self._read(EchonetPropertyCode.installation_location, EchonetDataParser.parse_installation_location)
 
     def get_standard_version(self) -> str:
         """The release of the ECHONET Lite property set the meter implements."""
-        req = EchonetProperty(EchonetPropertyCode.standard_version_information)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_standard_version_information)
+        return self._read(EchonetPropertyCode.standard_version_information,
+                          EchonetDataParser.parse_standard_version_information)
 
     def get_fault_status(self) -> bool | None:
         """Whether the meter is reporting a fault.
 
         True means a fault is present. None when it will not say.
         """
-        req = EchonetProperty(EchonetPropertyCode.fault_status)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_fault_status)
+        return self._read(EchonetPropertyCode.fault_status, EchonetDataParser.parse_fault_status)
 
     def get_manufacturer_code(self) -> bytes:
         """The three-byte manufacturer code."""
-        req = EchonetProperty(EchonetPropertyCode.manufacturer_code)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_manufacturer_code)
+        return self._read(EchonetPropertyCode.manufacturer_code, EchonetDataParser.parse_manufacturer_code)
 
     def get_serial_number(self) -> str:
         """The meter's serial number.
@@ -992,58 +873,37 @@ class Momonga:
         Twelve characters. A shorter number comes with the spaces or NULs the
         meter fills the rest with.
         """
-        req = EchonetProperty(EchonetPropertyCode.serial_number)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_serial_number)
+        return self._read(EchonetPropertyCode.serial_number, EchonetDataParser.parse_serial_number)
 
     def get_current_time_setting(self) -> datetime.time:
         """The time the meter is keeping."""
-        req = EchonetProperty(EchonetPropertyCode.current_time_setting)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_current_time_setting)
+        return self._read(EchonetPropertyCode.current_time_setting, EchonetDataParser.parse_current_time_setting)
 
     def get_current_date_setting(self) -> datetime.date:
         """The date the meter is keeping."""
-        req = EchonetProperty(EchonetPropertyCode.current_date_setting)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_current_date_setting)
+        return self._read(EchonetPropertyCode.current_date_setting, EchonetDataParser.parse_current_date_setting)
 
     def get_properties_for_status_notification(self) -> set[EchonetPropertyCode | int]:
         """The properties the meter announces when they change.
 
         Take the announcements with get_notification().
         """
-        req = EchonetProperty(EchonetPropertyCode.properties_for_status_notification)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_property_map)
+        return self._read(EchonetPropertyCode.properties_for_status_notification, EchonetDataParser.parse_property_map)
 
     def get_properties_to_set_values(self) -> set[EchonetPropertyCode | int]:
         """The properties the meter will let you write."""
-        req = EchonetProperty(EchonetPropertyCode.properties_to_set_values)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_property_map)
+        return self._read(EchonetPropertyCode.properties_to_set_values, EchonetDataParser.parse_property_map)
 
     def get_properties_to_get_values(self) -> set[EchonetPropertyCode | int]:
         """The properties the meter will let you read."""
-        req = EchonetProperty(EchonetPropertyCode.properties_to_get_values)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_property_map)
+        return self._read(EchonetPropertyCode.properties_to_get_values, EchonetDataParser.parse_property_map)
 
     def get_route_b_id(self) -> dict[str, bytes]:
         """The Route-B identifier, split into its two parts.
 
         {'manufacturer code': bytes, 'authentication id': bytes}
         """
-        req = EchonetProperty(EchonetPropertyCode.route_b_id)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_route_b_id)
+        return self._read(EchonetPropertyCode.route_b_id, EchonetDataParser.parse_route_b_id)
 
     def get_one_minute_measured_cumulative_energy(self) -> dict[str, datetime.datetime |
                                                                      dict[str, int | float | None]]:
@@ -1053,12 +913,8 @@ class Momonga:
         'reverse direction': kWh}}. Either direction is None when the meter has no
         value for it.
         """
-        req = EchonetProperty(EchonetPropertyCode.one_minute_measured_cumulative_energy)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_one_minute_measured_cumulative_energy,
-                                   self.energy_unit,
-                                   self.energy_coefficient)
+        return self._read(EchonetPropertyCode.one_minute_measured_cumulative_energy,
+                          EchonetDataParser.parse_one_minute_measured_cumulative_energy, *self._energy_scale)
 
     def get_coefficient_for_cumulative_energy(self) -> int:
         """The coefficient the meter's raw energy counts carry.
@@ -1066,17 +922,13 @@ class Momonga:
         Already applied to the cumulative energy readings, which are the only
         ones it bears on.
         """
-        req = EchonetProperty(EchonetPropertyCode.coefficient_for_cumulative_energy)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_coefficient_for_cumulative_energy)
+        return self._read(EchonetPropertyCode.coefficient_for_cumulative_energy,
+                          EchonetDataParser.parse_coefficient_for_cumulative_energy)
 
     def get_number_of_effective_digits_for_cumulative_energy(self) -> int:
         """How many digits of the cumulative energy counter are significant."""
-        req = EchonetProperty(EchonetPropertyCode.number_of_effective_digits_for_cumulative_energy)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_number_of_effective_digits_for_cumulative_energy)
+        return self._read(EchonetPropertyCode.number_of_effective_digits_for_cumulative_energy,
+                          EchonetDataParser.parse_number_of_effective_digits_for_cumulative_energy)
 
     def get_measured_cumulative_energy(self,
                                        reverse: bool = False,
@@ -1091,12 +943,7 @@ class Momonga:
         else:
             epc = EchonetPropertyCode.measured_cumulative_energy_reversed
 
-        req = EchonetProperty(epc)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_measured_cumulative_energy,
-                                   self.energy_unit,
-                                   self.energy_coefficient)
+        return self._read(epc, EchonetDataParser.parse_measured_cumulative_energy, *self._energy_scale)
 
     def get_unit_for_cumulative_energy(self) -> int | float:
         """The unit the meter counts energy in, as a multiple of one kWh.
@@ -1104,10 +951,8 @@ class Momonga:
         Already applied to the cumulative energy readings. Instantaneous power
         and current are not counted in it and are returned as they come.
         """
-        req = EchonetProperty(EchonetPropertyCode.unit_for_cumulative_energy)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_unit_for_cumulative_energy)
+        return self._read(EchonetPropertyCode.unit_for_cumulative_energy,
+                          EchonetDataParser.parse_unit_for_cumulative_energy)
 
     def get_historical_cumulative_energy_1(self,
                                            day: int = 0,
@@ -1156,20 +1001,15 @@ class Momonga:
 
         None until a day has been set.
         """
-        req = EchonetProperty(EchonetPropertyCode.day_for_historical_data_1)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_day_for_historical_data_1)
+        return self._read(EchonetPropertyCode.day_for_historical_data_1,
+                          EchonetDataParser.parse_day_for_historical_data_1)
 
     def get_instantaneous_power(self) -> int | None:
         """Power right now, in watts.
 
         None when the meter has no value, or says it is out of range.
         """
-        req = EchonetProperty(EchonetPropertyCode.instantaneous_power)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_instantaneous_power)
+        return self._read(EchonetPropertyCode.instantaneous_power, EchonetDataParser.parse_instantaneous_power)
 
     def get_instantaneous_current(self) -> dict[str, float | None]:
         """Current right now, in amperes, per phase.
@@ -1178,10 +1018,7 @@ class Momonga:
         own, so one can be None while the other is a reading. None means what it
         does for get_instantaneous_power().
         """
-        req = EchonetProperty(EchonetPropertyCode.instantaneous_current)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_instantaneous_current)
+        return self._read(EchonetPropertyCode.instantaneous_current, EchonetDataParser.parse_instantaneous_current)
 
     def get_cumulative_energy_measured_at_fixed_time(self,
                                                      reverse: bool = False,
@@ -1197,12 +1034,7 @@ class Momonga:
         else:
             epc = EchonetPropertyCode.cumulative_energy_measured_at_fixed_time_reversed
 
-        req = EchonetProperty(epc)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_cumulative_energy_measured_at_fixed_time,
-                                   self.energy_unit,
-                                   self.energy_coefficient)
+        return self._read(epc, EchonetDataParser.parse_cumulative_energy_measured_at_fixed_time, *self._energy_scale)
 
     def get_historical_cumulative_energy_2(self,
                                            timestamp: datetime.datetime | None = None,
@@ -1254,10 +1086,8 @@ class Momonga:
 
         {'timestamp': datetime | None, 'number of data points': int}
         """
-        req = EchonetProperty(EchonetPropertyCode.time_for_historical_data_2)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_time_for_historical_data_2)
+        return self._read(EchonetPropertyCode.time_for_historical_data_2,
+                          EchonetDataParser.parse_time_for_historical_data_2)
 
     def get_historical_cumulative_energy_3(self,
                                            timestamp: datetime.datetime | None = None,
@@ -1308,10 +1138,8 @@ class Momonga:
 
         {'timestamp': datetime | None, 'number of data points': int}
         """
-        req = EchonetProperty(EchonetPropertyCode.time_for_historical_data_3)
-        res = self._request_to_get([req])[0]
-        return self._parse_or_wrap(req.epc, res.edt,
-                                   EchonetDataParser.parse_time_for_historical_data_3)
+        return self._read(EchonetPropertyCode.time_for_historical_data_3,
+                          EchonetDataParser.parse_time_for_historical_data_3)
 
     class DayForHistoricalData1(TypedDict, total=False):
         day: int
@@ -1369,14 +1197,6 @@ class Momonga:
         for epc in codes:
             if epc not in PARSER_MAP:
                 raise MomongaRuntimeError('There is no parser for EPC %s.' % _in_hex(epc))
-        results = self._request_to_get([EchonetProperty(epc) for epc in codes])
-        parsed_results: dict[EchonetPropertyCode | int, Any] = {}
-        for r in results:
-            parser = PARSER_MAP[r.epc]  # the answer has the codes that were asked for
-            if parser in ENERGY_PARSERS:
-                parsed_results[r.epc] = self._parse_or_wrap(
-                    r.epc, r.edt, parser, self.energy_unit, self.energy_coefficient)
-            else:
-                parsed_results[r.epc] = self._parse_or_wrap(r.epc, r.edt, parser)
-
-        return parsed_results
+        # the answer has the codes that were asked for
+        return {r.epc: self._parse_or_wrap(r.epc, r.edt, PARSER_MAP[r.epc], *self._scale_for(r.epc))
+                for r in self._request_to_get([EchonetProperty(epc) for epc in codes])}
