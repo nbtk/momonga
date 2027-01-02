@@ -301,20 +301,14 @@ class AsyncMomonga:
                            _ORPHAN_LIMIT)
         self._orphaned.append((notif, self._sync.session_manager))
 
-    async def notifications(self,
-                            timeout: int | float = 60,
-                            ) -> AsyncGenerator[Momonga.Notification, None]:
+    async def notifications(self) -> AsyncGenerator[Momonga.Notification, None]:
         """Yield notifications the meter sends of its own accord, as they arrive.
 
-        timeout bounds each individual wait, not the stream: a wait that runs out
-        yields nothing and the next one begins. It does not end by itself: break
-        out of the loop, or have it raise what get_notification() raises when the
-        session ends.
+        It does not end by itself: break out of the loop, or have it raise what
+        get_notification() raises when the session ends.
         """
-        while True:
-            notif = await self.get_notification(timeout=timeout)
-            if notif is not None:
-                yield notif
+        while (notif := await self.get_notification()) is not None:
+            yield notif
 
     async def get_operation_status(self) -> bool | None:
         return await self._run(self._sync.get_operation_status)

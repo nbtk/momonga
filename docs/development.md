@@ -32,7 +32,7 @@ v1.0.0から、次のことを約束する。
 
 - `recv_timeout`、`xmit_retries`、`xmit_timeout`、`internal_xmit_interval`
 - `scan_retries`、`join_retries`
-- `AsyncMomonga`の`max_workers`と、`AsyncMomonga.notifications()`の`timeout`
+- `AsyncMomonga`の`max_workers`
 
 ### 加わりうるもの
 次の変更は、互換性のない変更とはみなさない。番号の2つ目を上げて行う。
@@ -48,7 +48,6 @@ v1.0.0から、次のことを約束する。
 - READMEに書いていない名前。たとえば次のもの
   - `_`で始まる名前と、`momonga.momonga_sk_wrapper`などの内部のモジュール
   - 属性としての`Momonga.session_manager`と`Momonga.reopen_delays`
-  - `EchonetProperty`と`EchonetPropertyWithData`
   - 型注釈のための`Momonga.DayForHistoricalData1`、`Momonga.TimeForHistoricalData2`、`Momonga.TimeForHistoricalData3`
 - 内部の仕組み。Wi-SUNモジュールに送るコマンド、電文を送る順序、回数、間隔、スレッドの数、保持する通知の件数、処理にかかる時間がこれにあたる。READMEにある説明は、今の動作を伝えるためのものである。ただし、`xmit_retries`や`xmit_timeout`などで指定した上限は守る
 - 型の違う引数を渡したときの例外

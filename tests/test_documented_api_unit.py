@@ -15,7 +15,7 @@ import unittest
 import momonga
 
 ROOT = pathlib.Path(__file__).parent.parent
-NOT_PROMISED = {'EchonetProperty', 'EchonetPropertyWithData', 'session_manager',
+NOT_PROMISED = {'session_manager',
                 'DayForHistoricalData1', 'TimeForHistoricalData2', 'TimeForHistoricalData3'}
 
 

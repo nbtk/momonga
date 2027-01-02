@@ -374,7 +374,7 @@ class TestAsyncMomonga(unittest.IsolatedAsyncioTestCase):
         self.mock_sync.get_notification.side_effect = side_effect
 
         collected = []
-        async for notif in self.async_mo.notifications(timeout=1):
+        async for notif in self.async_mo.notifications():
             collected.append(notif)
             if len(collected) >= 2:
                 break

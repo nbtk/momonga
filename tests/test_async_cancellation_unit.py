@@ -299,7 +299,7 @@ class TestTheSharedPoolIsLeftAlone(TimeBoxedAsyncTestCase):
 
         async def consume():
             try:
-                async for notif in amo.notifications(timeout=5):
+                async for notif in amo.notifications():
                     seen.append(notif)
             except Exception as e:
                 seen.append(type(e).__name__)

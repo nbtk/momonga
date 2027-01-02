@@ -335,7 +335,7 @@ dev  = '/dev/ttyUSB0'
 
 async def main():
     async with momonga.AsyncMomonga(rbid, pwd, dev) as mo:
-        async for notif in mo.notifications(timeout=2400):
+        async for notif in mo.notifications():
             for epc, value in notif['properties'].items():
                 print(f'EPC: {epc:02X}, value: {value}')
 
@@ -908,15 +908,15 @@ async def main():
 asyncio.run(main())
 ```
 
-## async AsyncMomonga.notifications(timeout: int | float = 60)
-通知を非同期ジェネレータとして受け取る。`timeout`秒待って通知がない場合は次の待機に入る（`None`は返さない）。セッションが終わったことがわかると、`get_notification()`と同じ例外を送出して終了する。
+## async AsyncMomonga.notifications()
+通知を非同期ジェネレータとして受け取る。通知が届くまで待ち続ける。セッションが終わったことがわかると、`get_notification()`と同じ例外を送出して終了する。
 
-タイムアウトは呼び出し側に知らされないので、電波途絶のような無音の切断には気づけない。気づく必要があるときは、下記の`get_notification(timeout=...)`を使い、`None`が続いたらリクエストを発行して疎通を確かめること。
+通知が届かないことは呼び出し側に知らされないので、電波途絶のような無音の切断には気づけない。気づく必要があるときは、下記の`get_notification(timeout=...)`を使い、`None`が続いたらリクエストを発行して疎通を確かめること。
 
 ```python3
 async def main():
     async with momonga.AsyncMomonga(rbid, pwd, dev) as mo:
-        async for notif in mo.notifications(timeout=2400):
+        async for notif in mo.notifications():
             print(notif)
 ```
 
