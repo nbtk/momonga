@@ -22,7 +22,7 @@ from unittest.mock import MagicMock
 from momonga.momonga import Momonga
 from momonga.momonga_echonet_data import EchonetDataParser as Parser
 from momonga.momonga_echonet_enum import (CONTROLLER_EOJ, ECHONET_LITE_EHD,
-                                          ECHONET_LITE_PORT, EchonetPropertyCode,
+                                          EchonetPropertyCode,
                                           SMART_METER_EOJ)
 from momonga.momonga_exception import MomongaResponseNotExpected
 from momonga.momonga_response import SkParsedRxUdp
@@ -132,8 +132,7 @@ class TestTheDeclaredCountHasToMatchTheData(TimeBoxedTestCase):
 
 
 def _rx(data: bytes) -> SkParsedRxUdp:
-    return SkParsedRxUdp(src_addr='FE80::1', dst_addr='', src_port=ECHONET_LITE_PORT,
-                         dst_port=ECHONET_LITE_PORT, src_mac=b'', side=0, sec=2, data=data)
+    return SkParsedRxUdp(src_addr='FE80::1', data=data)
 
 
 class TestTheShortReadingDoesNotReachTheCaller(TimeBoxedTestCase):

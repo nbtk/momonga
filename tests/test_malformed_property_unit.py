@@ -24,8 +24,7 @@ FIXED_TIME_OK = b'\x07\xea\x08\x16\x11\x00\x00\x00\x03\x92\xbe'
 def _notification(epc, edt):
     data = (b'\x10\x81\x00\x01' + b'\x02\x88\x01' + b'\x05\xff\x01'
             + b'\x73' + b'\x01' + bytes([epc, len(edt)]) + edt)
-    return SkParsedRxUdp(src_addr='', dst_addr='', src_port=0, dst_port=0,
-                         src_mac=b'', side=0, sec=0, data=data)
+    return SkParsedRxUdp(src_addr='', data=data)
 
 
 def _read(epc, edt):

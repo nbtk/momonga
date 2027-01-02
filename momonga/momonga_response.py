@@ -29,8 +29,6 @@ class SkTxResult(IntEnum):
 class SkParsedEvent:
     """Typed representation of an EVENT line from the Wi-SUN module."""
     num: int           # event number parsed as hex (e.g. 'EVENT 21' → int('21',16) = 33)
-    src_addr: str
-    side: int | None
     param: int | None  # present only for EVENT 21 (tx result)
 
 
@@ -38,12 +36,6 @@ class SkParsedEvent:
 class SkParsedRxUdp:
     """Typed representation of an ERXUDP line from the Wi-SUN module."""
     src_addr: str
-    dst_addr: str
-    src_port: int
-    dst_port: int
-    src_mac: bytes
-    side: int | None
-    sec: int
     data: bytes
     lqi: int | None = None
     rssi: float | None = None
@@ -72,19 +64,10 @@ class MomongaSkResponseBase:
 
 
 class SkInfoResponse(MomongaSkResponseBase):
-    ip6_addr: str
-    mac_addr: bytes
-    channel: int
-    pan_id: bytes
     side: int
 
     def decode(self) -> None:
-        res_list = self.extract('EINFO').split()
-        self.ip6_addr = res_list[1]
-        self.mac_addr = bytes.fromhex(res_list[2])
-        self.channel = int(res_list[3], 16)
-        self.pan_id = bytes.fromhex(res_list[4])
-        self.side = int(res_list[5], 16)
+        self.side = int(self.extract('EINFO').split()[5], 16)
 
 
 class SkScanResponse(MomongaSkResponseBase):

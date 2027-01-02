@@ -14,7 +14,6 @@ that only ever sends well-formed frames cannot see.
 Run:
   python -m unittest tests/test_frame_validation_unit.py -v
 """
-import dataclasses
 import queue
 import threading
 import unittest
@@ -22,7 +21,7 @@ from unittest.mock import MagicMock
 
 from momonga.momonga import Momonga
 from momonga.momonga_echonet_enum import (CONTROLLER_EOJ, ECHONET_LITE_EHD,
-                                          ECHONET_LITE_PORT, SMART_METER_EOJ)
+                                          SMART_METER_EOJ)
 from momonga.momonga_exception import (MomongaNeedToReopen,
                                        MomongaResponseNotPossible)
 from momonga.momonga_response import SkParsedRxUdp
@@ -46,8 +45,7 @@ def _frame(tid: bytes,
 
 
 def _rx(data: bytes) -> SkParsedRxUdp:
-    return SkParsedRxUdp(src_addr=METER_ADDR, dst_addr='', src_port=ECHONET_LITE_PORT,
-                         dst_port=ECHONET_LITE_PORT, src_mac=b'', side=0, sec=2,
+    return SkParsedRxUdp(src_addr=METER_ADDR,
                          data=data)
 
 
@@ -159,11 +157,6 @@ class TestAFrameIsTakenByWhatTheSpecificationFixes(_Base):
 
         self.sm.xmitter = xmitter
         return self.mo.get_instantaneous_power()
-
-    def test_the_port_it_came_from_does_not_matter(self):
-        # ECHONET Lite 1.14 part 2, 1.2: only the destination port is fixed
-        frame = lambda tid: dataclasses.replace(_rx(_frame(tid, DECOY)), src_port=0xC350)  # noqa: E731
-        self.assertEqual(self._first_then_real(frame), DECOY)
 
     def test_more_properties_than_it_counts_is_discarded(self):
         # part 2, 3.2.6

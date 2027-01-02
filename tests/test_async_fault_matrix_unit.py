@@ -47,8 +47,7 @@ BLOCKS = {'request': {'request'}, 'read': set(), 'lifecycle': set()}
 
 
 def _frame(data):
-    return SkParsedRxUdp(src_addr='FE80::1', dst_addr='', src_port=0x0E1A,
-                         dst_port=0x0E1A, src_mac=b'', side=0, sec=2, data=data)
+    return SkParsedRxUdp(src_addr='FE80::1', data=data)
 
 
 class _Rig:

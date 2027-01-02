@@ -80,7 +80,7 @@ class TestAsyncNotification(unittest.IsolatedAsyncioTestCase):
         Covers: notifications() generator, structure, ESV, key types, parsed values,
         and get_notification() timeout behavior — in a single notification wait.
         """
-        async for notif in self.mo.notifications(timeout=_TIMEOUT):
+        async for notif in self.mo.notifications():
             _assert_notification(self, notif)
             print()
             print('  ESV:', notif['esv'].name)

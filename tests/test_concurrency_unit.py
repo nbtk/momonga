@@ -60,8 +60,7 @@ class TestManyThreadsOnOneMomonga(TimeBoxedTestCase):
                 tid = payload[2:4]
                 self.sent.append(tid)
                 t = threading.Timer(0.01, lambda: sm.recv_q.put(SkParsedRxUdp(
-                    src_addr='FE80::1', dst_addr='', src_port=0x0E1A,
-                    dst_port=0x0E1A, src_mac=b'', side=0, sec=2,
+                    src_addr='FE80::1',
                     data=_reply_for(tid))))
                 t.start()
                 self.timers.append(t)
@@ -115,8 +114,7 @@ class TestManyThreadsOnOneMomonga(TimeBoxedTestCase):
         def notifier():
             while not stop.is_set():
                 self.sm.notif_q.put(SkParsedRxUdp(
-                    src_addr='FE80::1', dst_addr='', src_port=0, dst_port=0,
-                    src_mac=b'', side=0, sec=0, data=INFC))
+                    src_addr='FE80::1', data=INFC))
                 time.sleep(0.15)
 
         workers = [threading.Thread(target=requester, daemon=True)

@@ -262,8 +262,7 @@ class TestGetNotification(TimeBoxedTestCase):
 
     @staticmethod
     def _make_frame(data: bytes) -> SkParsedRxUdp:
-        return SkParsedRxUdp(src_addr='', dst_addr='', src_port=0, dst_port=0,
-                              src_mac=b'', side=0, sec=0, data=data)
+        return SkParsedRxUdp(src_addr='', data=data)
 
     def test_inf_notification_parsed(self):
         mo = self._make_momonga()
@@ -375,7 +374,7 @@ class TestAsyncMomonga(unittest.IsolatedAsyncioTestCase):
         self.mock_sync.get_notification.side_effect = side_effect
 
         collected = []
-        async for notif in self.async_mo.notifications(timeout=1):
+        async for notif in self.async_mo.notifications():
             collected.append(notif)
             if len(collected) >= 2:
                 break

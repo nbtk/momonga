@@ -41,8 +41,6 @@ class TestParseSkLineEvent(TimeBoxedTestCase):
         result = parse_sk_line('EVENT 21 FE80::1 0 01', C2)
         self.assertIsInstance(result, SkParsedEvent)
         self.assertEqual(result.num, SkEventNum.tx_done)
-        self.assertEqual(result.src_addr, 'FE80::1')
-        self.assertEqual(result.side, 0)
         self.assertEqual(result.param, 1)
 
     def test_bp35c2_session_lifetime_no_param(self):
@@ -55,13 +53,11 @@ class TestParseSkLineEvent(TimeBoxedTestCase):
         result = parse_sk_line('EVENT 21 FE80::1 01', A1)
         self.assertIsInstance(result, SkParsedEvent)
         self.assertEqual(result.num, SkEventNum.tx_done)
-        self.assertIsNone(result.side)
         self.assertEqual(result.param, 1)
 
     def test_bp35a1_session_lifetime_no_side_no_param(self):
         result = parse_sk_line('EVENT 29 FE80::1', A1)
         self.assertIsInstance(result, SkParsedEvent)
-        self.assertIsNone(result.side)
         self.assertIsNone(result.param)
 
     def test_all_named_event_nums_parse(self):
@@ -88,14 +84,8 @@ class TestParseSkLineErxudp(TimeBoxedTestCase):
         result = parse_sk_line(_c2_erxudp('1081'), C2)
         self.assertIsInstance(result, SkParsedRxUdp)
         self.assertEqual(result.src_addr, 'FE80::1')
-        self.assertEqual(result.dst_addr, 'FE80::2')
-        self.assertEqual(result.src_port, 0x0E1A)
-        self.assertEqual(result.dst_port, 0x0E1A)
-        self.assertEqual(result.src_mac, bytes.fromhex('AABBCCDDEEFF'))
         self.assertEqual(result.lqi, 0x50)
         self.assertAlmostEqual(result.rssi, 0.275 * 0x50 - 104.27, places=5)
-        self.assertEqual(result.sec, 0)
-        self.assertEqual(result.side, 0)
         self.assertEqual(result.data, bytes.fromhex('1081'))
         self.assertIsInstance(result.rssi, float)
 
@@ -104,7 +94,6 @@ class TestParseSkLineErxudp(TimeBoxedTestCase):
         self.assertIsInstance(result, SkParsedRxUdp)
         self.assertIsNone(result.lqi)
         self.assertIsNone(result.rssi)
-        self.assertIsNone(result.side)
         self.assertEqual(result.data, bytes.fromhex('1081'))
 
     def test_bp35c2_data_roundtrip(self):
@@ -126,11 +115,8 @@ class TestParseSkLineErxudp(TimeBoxedTestCase):
         result = parse_sk_line(line, C2)
         self.assertIsInstance(result, SkParsedRxUdp)
         self.assertEqual(result.src_addr, 'FE80:0000:0000:0000:0200:00FF:FE00:0002')
-        self.assertEqual(result.src_mac, bytes.fromhex('020000FFFE000002'))
         self.assertIsNone(result.lqi)
         self.assertIsNone(result.rssi)
-        self.assertEqual(result.sec, 1)
-        self.assertEqual(result.side, 0)
         self.assertEqual(result.data, bytes.fromhex(payload))
 
     def test_erxudp_without_lqi_cut_anywhere_returns_none(self):
@@ -151,28 +137,15 @@ class TestParseSkLineErxudp(TimeBoxedTestCase):
                     self.assertIsNone(parse_sk_line(template[:end], C2))
 
     def test_erxudp_without_lqi_invalid_hex_returns_none(self):
-        line = 'ERXUDP FE80::2 FE80::1 0E1A 0E1A 020000FFFE000002 1 0 0002 1081'
-        for what, good, bad in (('port', ' 0E1A ', ' ZZZZ '),
-                                ('mac', '020000FFFE000002', 'ZZZZZZZZZZZZZZZZ'),
-                                ('data', '1081', 'ZZZZ')):
-            with self.subTest(what=what):
-                self.assertIsNone(parse_sk_line(line.replace(good, bad), C2))
+        self.assertIsNone(parse_sk_line('ERXUDP FE80::2 FE80::1 0E1A 0E1A 020000FFFE000002 1 0 0002 ZZZZ', C2))
 
     def test_bp35a1_too_few_parts_returns_none(self):
         # 8 parts only (needs 9)
         self.assertIsNone(parse_sk_line('ERXUDP x x x x x x x x', A1))
 
-    def test_invalid_hex_mac_returns_none(self):
-        self.assertIsNone(parse_sk_line(
-            'ERXUDP FE80::1 FE80::2 0E1A 0E1A ZZZZZZZZZZZZ 50 00 00 0001 10', C2))
-
     def test_invalid_hex_data_returns_none(self):
         self.assertIsNone(parse_sk_line(
             'ERXUDP FE80::1 FE80::2 0E1A 0E1A AABBCCDDEEFF 50 00 00 0001 ZZ', C2))
-
-    def test_invalid_port_returns_none(self):
-        self.assertIsNone(parse_sk_line(
-            'ERXUDP FE80::1 FE80::2 ZZZZ 0E1A AABBCCDDEEFF 50 00 00 0001 10', C2))
 
 
 # ---------------------------------------------------------------------------

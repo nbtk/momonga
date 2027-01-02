@@ -20,7 +20,7 @@ from unittest.mock import MagicMock
 
 import serial
 
-from momonga.momonga_device import DeviceType, parse_sk_line
+from momonga.momonga_device import BP35C2Strategy, parse_sk_line
 from momonga.momonga_exception import MomongaIOError, MomongaNeedToReopen
 from momonga.momonga_sk_wrapper import PUBLISHER_STOPPED, MomongaSkWrapper
 from tests._timebox import TimeBoxedTestCase
@@ -84,7 +84,7 @@ class TestOpeningByUrlAndByPath(TimeBoxedTestCase):
         url, connection = self._tcp_module()
 
         with contextlib.closing(MomongaSkWrapper(url).open()) as skw:
-            self.assertEqual(skw.device_type, DeviceType.BP35C2)
+            self.assertIsInstance(skw.device_strategy, BP35C2Strategy)
             self._assert_a_frame_arrives(skw, connection().sendall)
 
     @unittest.skipUnless(hasattr(os, 'openpty'), 'needs a pseudo-terminal')
@@ -100,7 +100,7 @@ class TestOpeningByUrlAndByPath(TimeBoxedTestCase):
         self.addCleanup(os.close, device_end)
 
         with contextlib.closing(MomongaSkWrapper(os.ttyname(device_end)).open()) as skw:
-            self.assertEqual(skw.device_type, DeviceType.BP35C2)
+            self.assertIsInstance(skw.device_strategy, BP35C2Strategy)
             self._assert_a_frame_arrives(skw, lambda data: os.write(module_end, data))
 
     def test_a_connection_that_drops_asks_for_a_reopen(self):

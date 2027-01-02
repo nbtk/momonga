@@ -1,7 +1,6 @@
 from .momonga import Momonga, logger
 from .momonga_session_manager import logger as session_manager_logger
 from .momonga_sk_wrapper import logger as sk_wrapper_logger
-from .momonga_echonet_data import EchonetProperty, EchonetPropertyWithData
 from .momonga_echonet_enum import EchonetServiceCode, EchonetPropertyCode
 from .momonga_async import AsyncMomonga
 
@@ -35,10 +34,8 @@ __all__ = [
     'Momonga',
     'AsyncMomonga',
 
-    # what a request is built from and what a notification carries
-    'EchonetProperty',
+    # what a request asks for and what a notification carries
     'EchonetPropertyCode',
-    'EchonetPropertyWithData',
     'EchonetServiceCode',
 
     # the loggers a caller configures

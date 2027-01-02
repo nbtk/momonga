@@ -37,8 +37,7 @@ MISSING = 0xFFFFFFFE
 
 
 def _rx(data: bytes, port: int = ECHONET_LITE_PORT) -> SkParsedRxUdp:
-    return SkParsedRxUdp(src_addr='FE80::1', dst_addr='', src_port=port, dst_port=port,
-                         src_mac=b'', side=0, sec=2, data=data)
+    return SkParsedRxUdp(src_addr='FE80::1', data=data)
 
 
 class TestAMissingReadingIsNoneNotZero(TimeBoxedTestCase):

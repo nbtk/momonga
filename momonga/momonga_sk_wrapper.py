@@ -28,12 +28,10 @@ from .momonga_exception import (MomongaError,
                                 MomongaTimeoutError)
 from .momonga_device import (BP35A1Strategy,
                              BP35C2Strategy,
-                             DeviceStrategy,
-                             DeviceType)
+                             DeviceStrategy)
 from .momonga_response import (SkInfoResponse,
                                SkScanResponse,
                                SkLl64Response)
-from .momonga_echonet_enum import ECHONET_LITE_PORT
 
 logger = logging.getLogger(__name__)
 
@@ -163,10 +161,6 @@ class MomongaSkWrapper:
         self._partial_line = b''
         # asked while opening, when there is no command for a close() to cancel
         self.should_stop: Callable[[], bool] | None = None
-
-    @property
-    def device_type(self) -> DeviceType:
-        return self.device_strategy.device_type
 
     @property
     def _port_or_raise(self) -> serial.SerialBase:
@@ -605,14 +599,10 @@ class MomongaSkWrapper:
     def sksendto(self,
                  ip6_addr: str,
                  data: bytes,
-                 handle: int = 1,
-                 port: int = ECHONET_LITE_PORT,
-                 sec: int = 2,
-                 side: int = 0,
                  deadline: float | None = None,
                  ) -> None:
         self.exec_command(
-            self.device_strategy.sksendto_args(handle, ip6_addr, port, sec, side, len(data)),
+            self.device_strategy.sksendto_args(ip6_addr, len(data)),
             payload=data,
             deadline=deadline,
         )
